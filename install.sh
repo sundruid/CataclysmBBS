@@ -58,6 +58,15 @@ install -o root -g root -m 0755 "$SOURCE_DIR/scripts/bb-admin" /usr/local/sbin/b
 install -d -o root -g root -m 0755 /usr/local/lib/cataclysmbbs
 install -o root -g root -m 0755 "$SOURCE_DIR/scripts/bb-shell" /usr/local/lib/cataclysmbbs/bb-shell
 
+SUDOERS_TMP=$(mktemp)
+trap 'rm -f "$SUDOERS_TMP"' EXIT HUP INT TERM
+sed "s/@ADMIN_USER@/$ADMIN_USER/g" \
+    "$SOURCE_DIR/systemd/cataclysmbbs-sudoers.in" > "$SUDOERS_TMP"
+visudo -cf "$SUDOERS_TMP" >/dev/null
+install -o root -g root -m 0440 "$SUDOERS_TMP" /etc/sudoers.d/cataclysmbbs
+rm -f "$SUDOERS_TMP"
+trap - EXIT HUP INT TERM
+
 if ! grep -qxF /usr/local/lib/cataclysmbbs/bb-shell /etc/shells; then
     echo /usr/local/lib/cataclysmbbs/bb-shell >> /etc/shells
 fi
@@ -66,15 +75,9 @@ install -o root -g root -m 0644 \
     "$SOURCE_DIR/systemd/cataclysmbbs.service" \
     /etc/systemd/system/cataclysmbbs.service
 
-if [ ! -f /var/lib/neonbbs/neonbbs.db ]; then
-    sudo -u neonbbs-svc env PYTHONPATH=/opt/cataclysmbbs/src \
-        /usr/bin/python3 -m neonbbs.admin init \
-        --admin-user "$ADMIN_USER"
-else
-    sudo -u neonbbs-svc env PYTHONPATH=/opt/cataclysmbbs/src \
-        /usr/bin/python3 -c \
-        "from neonbbs.db import initialize; initialize('/var/lib/neonbbs/neonbbs.db')"
-fi
+sudo -u neonbbs-svc env PYTHONPATH=/opt/cataclysmbbs/src \
+    /usr/bin/python3 -m neonbbs.admin init \
+    --admin-user "$ADMIN_USER"
 chown -R neonbbs-svc:neonbbs-data /var/lib/neonbbs
 chmod 0700 /var/lib/neonbbs /var/lib/neonbbs/attachments /var/lib/neonbbs/incoming
 chmod 0600 /var/lib/neonbbs/neonbbs.db

@@ -2,6 +2,41 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.1.0 — 2026-07-30
+
+### Added
+
+- Letter-driven Operator menu for deleting topics or replies and for adding,
+  modifying, suspending, or deleting members.
+- OS-backed member creation with a dedicated multiline SSH-public-key paste
+  box and restricted-shell option.
+- Multi-file Transfer Center with full-path validation, wildcard matching,
+  selection controls, and aggregate upload/download progress.
+- Saved per-user image display modes: text-only, Kitty, iTerm2, and Sixel.
+- `[V]iew` image action with an 8 MiB preview limit and universal download
+  fallback.
+- User suspension/blocking state and preservation of deleted users' public
+  content under the reserved `Deleted User` identity.
+
+### Fixed
+
+- Replaced the hidden `Ctrl-G` submission flow with an `Esc` finish menu using
+  `[S]ave`, `[C]ontinue`, and `[D]iscard` letter commands.
+- Kept Send terminology exclusively for private messages.
+- Added a clear message-body-required prompt instead of silently abandoning an
+  empty topic or reply.
+- Removed the redundant Forums footer item and its key binding.
+- Expanded audit context for administrator actions and user display settings.
+
+### Verified
+
+- Debian 13 ARM64 on Raspberry Pi with Python 3.13.
+- All 13 tests, including real Unix peer authentication and image-protocol
+  byte validation.
+- Live keyboard flow for topic Save, Operator access, and SSH-key paste.
+- Pre-upgrade backup, migrated live schema, service health, socket permissions,
+  and structured request journal.
+
 ## 1.0.0 — 2026-07-30
 
 Initial private release.

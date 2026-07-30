@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import curses
 import curses.textpad
 import datetime as dt
+import fnmatch
+import glob
 import os
+import re
+import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -53,6 +59,20 @@ THEMES: dict[str, dict[str, Any]] = {
     },
 }
 
+IMAGE_DISPLAY_MODES: dict[str, tuple[str, str]] = {
+    "text": ("Text only", "Safe metadata view; download works in every terminal."),
+    "kitty": ("Kitty graphics", "Inline PNG previews using the Kitty graphics protocol."),
+    "iterm2": ("iTerm2 images", "Inline images using the iTerm2 OSC 1337 protocol."),
+    "sixel": ("Sixel graphics", "Inline images when img2sixel is installed on the Pi."),
+}
+IMAGE_MODE_KEYS = {"text": "N", "kitty": "K", "iterm2": "I", "sixel": "S"}
+MAX_INLINE_PREVIEW_BYTES = 8 * 1024 * 1024
+
+SSH_PUBLIC_KEY_RE = re.compile(
+    r"^(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\S+|sk-(?:ssh|ecdsa)-\S+)"
+    r"\s+[A-Za-z0-9+/=]+(?:\s+.*)?$"
+)
+
 BIG_LOGO = (
     "  ____      _             _                      ____  ____  ____  ",
     " / ___|__ _| |_ __ _  ___| |_   _ ___ _ __ ___ | __ )| __ )/ ___| ",
@@ -81,6 +101,14 @@ def human_size(size: int) -> str:
             return f"{value:.0f}{unit}" if unit == "B" else f"{value:.1f}{unit}"
         value /= 1024
     return f"{size}B"
+
+
+def normalize_public_key(value: str) -> str:
+    return " ".join(value.split())
+
+
+def valid_public_key(value: str) -> bool:
+    return bool(SSH_PUBLIC_KEY_RE.fullmatch(normalize_public_key(value)))
 
 
 def short_time(value: str) -> str:
@@ -170,7 +198,16 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
                 ),
             )
             y += 1
-    put(height - 2, 2, clipped(" [M]ain [F]orums [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit ", width - 4))
+    admin_item = " [O]perator" if profile.get("role") == "admin" else ""
+    put(
+        height - 2,
+        2,
+        clipped(
+            " [M]ain [P]rivate [U]sers [X]fers [S]earch "
+            f"[T]heme [H]elp{admin_item} [Q]uit ",
+            width - 4,
+        ),
+    )
     return "\n".join("".join(row).rstrip() for row in canvas)
 
 
@@ -188,6 +225,10 @@ class App:
         self.running = True
         self.previous_view = "home"
         self.topic_return: tuple[str, dict[str, Any], int] | None = None
+        self.admin_return: tuple[str, dict[str, Any], int] | None = None
+        self.transfer_return: tuple[str, dict[str, Any], int] | None = None
+        self.transfer_post_id: int | None = None
+        self.transfer_selected: set[int] = set()
         self.uploads_dir = Path.home() / "bbs-files" / "uploads"
         self.downloads_dir = Path.home() / "bbs-files" / "downloads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -271,7 +312,20 @@ class App:
         height, width = self.screen.getmaxyx()
         context = self.message or keys
         context_attr = curses.color_pair(5) | curses.A_BOLD if self.message_error else self.primary
-        standard = "[M]ain [F]orums [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit"
+        is_admin = self.home.get("profile", {}).get("role") == "admin"
+        if width >= 100:
+            standard = (
+                "[M]ain [P]rivate [U]sers [X]fers [S]earch "
+                "[T]heme [H]elp"
+                + (" [O]perator" if is_admin else "")
+                + " [Q]uit"
+            )
+        else:
+            standard = (
+                "M Main P Mail U Users X Files S Find T Theme H Help"
+                + (" O Admin" if is_admin else "")
+                + " Q Quit"
+            )
         self.add(height - 3, 2, " " * (width - 4), context_attr)
         self.add(height - 3, 2, clipped(f" {context} ", width - 4), context_attr)
         self.add(height - 2, 2, " " * (width - 4), self.selected_attr)
@@ -315,6 +369,8 @@ class App:
             "directory": self.draw_directory,
             "messages": self.draw_messages,
             "message": self.draw_message,
+            "admin": self.draw_admin,
+            "admin_users": self.draw_admin_users,
         }.get(self.view, self.draw_home)()
         self.screen.refresh()
 
@@ -449,7 +505,10 @@ class App:
         all_lines = [item for _, card in cards for item in card]
         for line_number, (text, attr) in enumerate(all_lines[offset : offset + available]):
             self.add(4 + line_number, 4, clipped(text, card_width), attr, card_width)
-        self.status("[↑↓] Select post  [R]eply  [A]ttach  [D]ownload  [B]ack")
+        self.status(
+            "[↑↓] Select post  [R]eply  [A]ttach  [V]iew image  "
+            "[D]ownload  [B]ack"
+        )
 
     def draw_search(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -480,26 +539,67 @@ class App:
 
     def draw_files(self) -> None:
         height, width = self.screen.getmaxyx()
-        self.border("FILE TRANSFER CENTER")
-        self.add(2, 3, "UPLOAD WITH SFTP, THEN ATTACH FROM A POST USING [A].", self.accent)
-        self.add(3, 3, clipped(f"INBOX: {self.uploads_dir}", width - 6), self.primary)
-        self.add(4, 3, clipped(f"EXPORTS: {self.downloads_dir}", width - 6), self.primary)
-        uploads = self.local_files(self.uploads_dir)
-        downloads = self.local_files(self.downloads_dir)
-        y = 6
-        self.add(y, 3, f"UPLOAD INBOX ({len(uploads)})", self.accent)
-        y += 1
-        limit = max(1, (height - y - 5) // 2)
-        for item in uploads[:limit]:
-            self.add(y, 4, clipped(f"↑ {item.name}  {human_size(item.stat().st_size)}", width - 8), self.primary)
-            y += 1
-        y += 1
-        self.add(y, 3, f"DOWNLOAD EXPORTS ({len(downloads)})", self.accent)
-        y += 1
-        for item in downloads[: max(1, height - y - 3)]:
-            self.add(y, 4, clipped(f"↓ {item.name}  {human_size(item.stat().st_size)}", width - 8), self.primary)
-            y += 1
-        self.status("[B]ack  // Upload/download these folders with SFTP")
+        self.border("XFER CENTER // SFTP STAGING")
+        self.add(
+            2,
+            3,
+            "LOCAL COMPUTER TRANSFER: open a second terminal and run  sftp pi",
+            self.accent,
+        )
+        target = (
+            f"BOARD UPLOAD TARGET: POST #{self.transfer_post_id}"
+            if self.transfer_post_id is not None
+            else "BOARD UPLOAD TARGET: open a topic, select your post, then press X"
+        )
+        self.add(3, 3, clipped(target, width - 6), self.primary)
+        self.add(
+            4,
+            3,
+            clipped(
+                f"DEFAULT STAGING: {self.uploads_dir}  →  {self.downloads_dir}",
+                width - 6,
+            ),
+            self.primary,
+        )
+        image_mode = self.home.get("profile", {}).get("image_mode", "text")
+        mode_name = IMAGE_DISPLAY_MODES.get(
+            image_mode, IMAGE_DISPLAY_MODES["text"]
+        )[0]
+        self.add(5, 3, f"IMAGE VIEW MODE: {mode_name}", self.accent)
+        attachments = self.data.get("attachments", [])
+        self.selected = min(self.selected, max(0, len(attachments) - 1))
+        self.add(
+            6,
+            3,
+            f"BOARD ATTACHMENTS ({len(attachments)})  SELECTED: {len(self.transfer_selected)}",
+            self.accent,
+        )
+        if not attachments:
+            self.add(9, 4, "NO BOARD ATTACHMENTS AVAILABLE.", self.primary)
+        visible = max(1, height - 11)
+        start = max(0, min(self.selected - visible // 2, len(attachments) - visible))
+        for row, item in enumerate(attachments[start : start + visible]):
+            index = start + row
+            attr = self.selected_attr if index == self.selected else self.primary
+            marker = "▶" if index == self.selected else " "
+            checked = "X" if item["id"] in self.transfer_selected else " "
+            right = f"{human_size(item['size_bytes']):>8}  [{item['media_kind'].upper()}]"
+            left_width = max(10, width - len(right) - 10)
+            left = clipped(
+                f"{marker} [{checked}] {item['original_name']} // {item['topic_title']}",
+                left_width,
+            )
+            self.add(
+                8 + row,
+                2,
+                f" {left.ljust(left_width)} {right} ".ljust(width - 4),
+                attr,
+                width - 4,
+            )
+        self.status(
+            "[Space] Select  [G]lob  [U]pload  [D]ownload  "
+            "[V]iew  [I]mage mode  [R]efresh  [B]ack"
+        )
 
     def draw_directory(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -581,19 +681,94 @@ class App:
             self.add(7 + index, 4, line, self.primary)
         self.status("[R]eply  [N]ew message  [B]ack to mailbox")
 
+    def draw_admin(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN CONTROL // RESTRICTED")
+        self.add(2, 3, "SIGNED IN AS BOARD ADMINISTRATOR", self.accent)
+        self.add(
+            3,
+            3,
+            "Destructive actions require typed confirmation and are audit logged.",
+            self.primary,
+        )
+        y = 6
+        context_view = self.admin_return[0] if self.admin_return else "home"
+        context_data = self.admin_return[1] if self.admin_return else {}
+        context_selected = self.admin_return[2] if self.admin_return else 0
+        if context_view == "topic":
+            topic = context_data.get("topic", {})
+            posts = context_data.get("posts", [])
+            post = posts[context_selected] if posts and context_selected < len(posts) else {}
+            self.add(y, 3, clipped(f"CURRENT TOPIC: #{topic.get('id')} {topic.get('title', '')}", width - 6), self.primary)
+            self.add(y + 1, 3, clipped(f"SELECTED POST: #{post.get('id')} BY @{post.get('author', '')}", width - 6), self.primary)
+            y += 3
+        elif context_view == "forum":
+            topics = context_data.get("topics", [])
+            topic = topics[context_selected] if topics and context_selected < len(topics) else {}
+            self.add(y, 3, clipped(f"SELECTED TOPIC: #{topic.get('id')} {topic.get('title', '')}", width - 6), self.primary)
+            y += 2
+        else:
+            self.add(y, 3, "No topic or post is selected in the current context.", self.primary)
+            y += 2
+        options = [
+            ("[U]ser management", "Add, modify, suspend, or delete members"),
+            ("[V]iew board status", "Current users, topics, posts, files, and mail"),
+        ]
+        if context_view in {"forum", "topic"}:
+            options.insert(0, ("[D]elete selected topic", "Removes its posts and attachments"))
+        if context_view == "topic":
+            options.insert(1, ("[R]emove selected post", "Opening posts require topic deletion"))
+        for label, description in options:
+            self.add(y, 5, label, self.accent)
+            self.add(y, 34, clipped(description, max(8, width - 38)), self.primary)
+            y += 2
+        self.status("[D]elete topic  [R]emove post  [U]sers  [V]iew status  [B]ack")
+
+    def draw_admin_users(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN // USER MANAGEMENT")
+        users = self.data.get("users", [])
+        self.selected = min(self.selected, max(0, len(users) - 1))
+        self.add(2, 3, f"{len(users)} BBS ACCOUNTS", self.accent)
+        if width >= 78:
+            self.add(4, 3, "  HANDLE                DISPLAY NAME         ROLE       STATE", self.accent)
+        visible = max(1, height - 9)
+        start = max(0, min(self.selected - visible // 2, len(users) - visible))
+        for row, user in enumerate(users[start : start + visible]):
+            index = start + row
+            attr = self.selected_attr if index == self.selected else self.primary
+            marker = "▶" if index == self.selected else " "
+            state = "ACTIVE" if user.get("active", 1) else "SUSPENDED"
+            if width >= 78:
+                line = (
+                    f" {marker} @{clipped(user['username'], 18):18} "
+                    f"{clipped(user['display_name'], 20):20} "
+                    f"{user['role'].upper():10} {state}"
+                )
+            else:
+                line = (
+                    f" {marker} @{clipped(user['username'], 15):15} "
+                    f"{user['role'].upper():9} {state}"
+                )
+            self.add(5 + row, 2, line.ljust(width - 4), attr, width - 4)
+        self.status("[↑↓] Select  [N]ew user  [E]dit  [D]elete  [B]ack")
+
     def draw_help(self) -> None:
         height, width = self.screen.getmaxyx()
         self.border("OPERATOR MANUAL")
         lines = [
             ("MOVEMENT", "↑/↓ or j/k selects; Enter opens; b returns."),
             ("POSTING", "n starts a topic; r replies to the selected post."),
-            ("UPLOAD", "SFTP files into ~/bbs-files/uploads, then press a on your post."),
-            ("DOWNLOAD", "Press x on a post; files export to ~/bbs-files/downloads."),
-            ("MEDIA", "Images and video retain type, name, size, and SHA-256 checksum."),
+            ("EDITOR", "Esc opens the letter menu: Save, Continue, or Discard."),
+            ("UPLOAD", "From your post press x, then u for an absolute path or wildcard."),
+            ("DOWNLOAD", "In Xfer use Space or g to select files, then d to export them."),
+            ("SFTP", "Move bytes from your computer in a second terminal with: sftp pi"),
+            ("MEDIA", "Press v on an image; i selects text, Kitty, iTerm2, or Sixel mode."),
             ("SEARCH", "Press / from the main, forum, or search screen."),
             ("PRIVATE", "Press p for private mail; n composes; r replies."),
             ("USERS", "Press u for the member directory; Enter sends private mail."),
             ("THEMES", "Press t for Neon, Amber, Cyan, Synthwave, Ice, or Red."),
+            ("ADMIN", "Administrators press o for topic, post, and user controls."),
             ("SECURITY", "Your SSH/OS identity is your board identity. Never share a key."),
             ("TERMINAL", "Resize at any time; CataclysmBBS redraws to the current window."),
             ("VERSION", f"CataclysmBBS {__version__}"),
@@ -619,12 +794,19 @@ class App:
             return
         if width < 48 or height < 14:
             return
-        if isinstance(key, str) and key.lower() == "m":
-            self.refresh_home()
-            self.view = "home"
-            self.selected = 0
+        if self.view == "admin":
+            self.handle_admin_key(key)
             return
-        if isinstance(key, str) and key.lower() == "f":
+        if self.view == "admin_users":
+            self.handle_admin_users_key(key)
+            return
+        if self.view == "files":
+            self.handle_transfer_key(key)
+            return
+        if isinstance(key, str) and key.lower() == "o":
+            self.open_admin()
+            return
+        if isinstance(key, str) and key.lower() == "m":
             self.refresh_home()
             self.view = "home"
             self.selected = 0
@@ -638,8 +820,7 @@ class App:
                 self.view = "help"
             return
         if isinstance(key, str) and key.lower() == "x":
-            self.previous_view = self.view
-            self.view = "files"
+            self.open_transfers()
             return
         if isinstance(key, str) and key.lower() == "u":
             self.open_directory()
@@ -680,6 +861,8 @@ class App:
             self.attach()
         elif isinstance(key, str) and key.lower() == "d" and self.view == "topic":
             self.download_attachment()
+        elif isinstance(key, str) and key.lower() == "v" and self.view == "topic":
+            self.view_post_attachment()
 
     def max_selection(self) -> int:
         if self.view == "home":
@@ -694,6 +877,10 @@ class App:
             return max(0, len(self.data.get("users", [])) - 1)
         if self.view == "messages":
             return max(0, len(self.data.get("messages", [])) - 1)
+        if self.view == "admin_users":
+            return max(0, len(self.data.get("users", [])) - 1)
+        if self.view == "files":
+            return max(0, len(self.data.get("attachments", [])) - 1)
         return 0
 
     def open_selected(self) -> None:
@@ -750,6 +937,21 @@ class App:
             elif self.view == "message":
                 self.open_messages(getattr(self, "mailbox", "inbox"))
             elif self.view in {"search", "files", "help", "directory", "messages"}:
+                if self.previous_view == "files":
+                    self.data = self.client.call("attachments")
+                    self.view = "files"
+                    self.selected = 0
+                    return
+                if self.previous_view == "admin_users":
+                    self.data = self.client.call("directory", include_inactive=True)
+                    self.view = "admin_users"
+                    self.selected = 0
+                    return
+                if self.previous_view == "admin":
+                    self.view = "admin"
+                    self.data = {}
+                    self.selected = 0
+                    return
                 self.refresh_home()
                 self.view = (
                     "home"
@@ -762,14 +964,21 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
-    def prompt_line(self, title: str, prompt: str, max_length: int) -> str | None:
+    def prompt_line(
+        self,
+        title: str,
+        prompt: str,
+        max_length: int,
+        initial: str = "",
+        accept_label: str = "Accept",
+    ) -> str | None:
         height, width = self.screen.getmaxyx()
         box_width = min(width - 6, max(48, len(prompt) + 8))
         y = max(1, height // 2 - 3)
         x = max(1, (width - box_width) // 2)
         win = curses.newwin(7, box_width, y, x)
         win.keypad(True)
-        value = ""
+        value = initial
         while True:
             win.erase()
             win.attron(self.primary)
@@ -779,7 +988,13 @@ class App:
             win.addnstr(2, 2, prompt, box_width - 4, self.accent)
             shown = value[-(box_width - 6) :]
             win.addnstr(3, 2, shown + " " * (box_width - 4 - len(shown)), box_width - 4, self.primary)
-            win.addnstr(5, 2, "ENTER ACCEPT  ESC CANCEL", box_width - 4, self.primary)
+            win.addnstr(
+                5,
+                2,
+                f"[Enter] {accept_label}   [Esc] Cancel",
+                box_width - 4,
+                self.primary,
+            )
             win.refresh()
             key = win.get_wch()
             if key in ("\n", "\r", curses.KEY_ENTER):
@@ -791,7 +1006,79 @@ class App:
             elif isinstance(key, str) and key.isprintable() and len(value) < max_length:
                 value += key
 
-    def editor(self, title: str) -> str | None:
+    def paste_box(
+        self,
+        title: str,
+        prompt: str,
+        max_length: int = 8192,
+    ) -> str | None:
+        height, width = self.screen.getmaxyx()
+        box_height = max(12, height - 4)
+        box_width = max(44, width - 6)
+        y, x = (height - box_height) // 2, (width - box_width) // 2
+        value = ""
+        curses.curs_set(1)
+        try:
+            while True:
+                win = curses.newwin(box_height, box_width, y, x)
+                win.keypad(True)
+                win.attron(self.primary)
+                win.box()
+                win.attroff(self.primary)
+                win.addnstr(0, 3, f" {title} ", box_width - 6, self.bright)
+                win.addnstr(2, 2, prompt, box_width - 4, self.accent)
+                content_width = box_width - 6
+                content_height = box_height - 7
+                display_lines = textwrap.wrap(
+                    value,
+                    width=max(8, content_width),
+                    replace_whitespace=False,
+                    drop_whitespace=False,
+                ) or [""]
+                visible = display_lines[-content_height:]
+                for row in range(content_height):
+                    line = visible[row] if row < len(visible) else ""
+                    win.addnstr(4 + row, 3, line.ljust(content_width), content_width, self.primary)
+                footer = "[Esc] Menu: [A]ccept / [C]ontinue / [D]iscard"
+                win.addnstr(box_height - 2, 2, footer, box_width - 4, self.accent)
+                cursor_line = min(content_height - 1, len(visible) - 1)
+                cursor_column = min(content_width - 1, len(visible[-1]))
+                try:
+                    win.move(4 + cursor_line, 3 + cursor_column)
+                except curses.error:
+                    pass
+                win.refresh()
+                key = win.get_wch()
+                if key == "\x1b":
+                    curses.curs_set(0)
+                    selection = self.choose_from(
+                        "SSH KEY",
+                        ["[A]ccept key", "[C]ontinue editing", "[D]iscard key"],
+                    )
+                    if selection == 0:
+                        normalized = normalize_public_key(value)
+                        if normalized:
+                            return normalized
+                    if selection == 2:
+                        return None
+                    curses.curs_set(1)
+                elif key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
+                    value = value[:-1]
+                elif key in ("\n", "\r", curses.KEY_ENTER):
+                    if value and not value.endswith(" ") and len(value) < max_length:
+                        value += " "
+                elif isinstance(key, str) and key.isprintable() and len(value) < max_length:
+                    value += key
+        finally:
+            curses.curs_set(0)
+
+    def editor(
+        self,
+        title: str,
+        submit_label: str = "Save",
+        submit_key: str = "S",
+        required_title: str = "MESSAGE BODY REQUIRED",
+    ) -> str | None:
         height, width = self.screen.getmaxyx()
         box_height = max(10, height - 6)
         box_width = max(44, width - 8)
@@ -802,36 +1089,59 @@ class App:
         win.box()
         win.attroff(self.primary)
         win.addnstr(0, 3, f" {title} ", box_width - 6, self.bright)
-        win.addnstr(
-            box_height - 2,
-            2,
-            "CTRL-G OR F2 SEND  ESC CANCEL",
-            box_width - 4,
-            self.accent,
+        action_text = (
+            f"[Esc] Menu: [{submit_key}]{submit_label[1:]} / [C]ontinue / [D]iscard"
         )
+        win.addnstr(box_height - 2, 2, action_text, box_width - 4, self.accent)
         edit = win.derwin(box_height - 4, box_width - 4, 2, 2)
         edit.attrset(self.primary)
         edit.erase()
-        cancelled = False
+        requested_action = "continue"
 
         def validator(key: int) -> int:
-            nonlocal cancelled
-            if key == curses.KEY_F2:
-                return 7
+            nonlocal requested_action
             if key == 27:
-                cancelled = True
+                requested_action = "menu"
                 return 7
+            if key == 7:
+                return 0
             return key
 
         curses.curs_set(1)
         try:
             box = curses.textpad.Textbox(edit, insert_mode=True)
-            value = box.edit(validator).strip()
+            while True:
+                requested_action = "continue"
+                box.edit(validator)
+                value = box.gather().strip()
+                if requested_action == "menu":
+                    curses.curs_set(0)
+                    selection = self.choose_from(
+                        "FINISH EDITING",
+                        [
+                            f"[{submit_key}]{submit_label[1:]} & exit",
+                            "[C]ontinue editing",
+                            "[D]iscard message",
+                        ],
+                    )
+                    if selection == 0:
+                        if value:
+                            return value
+                        empty_choice = self.choose_from(
+                            required_title,
+                            ["[C]ontinue editing", "[D]iscard message"],
+                        )
+                        if empty_choice == 1:
+                            return None
+                    if selection == 2:
+                        return None
+                win.touchwin()
+                win.refresh()
+                edit.touchwin()
+                edit.refresh()
+                curses.curs_set(1)
         finally:
             curses.curs_set(0)
-        if cancelled:
-            return None
-        return value
 
     def new_topic(self) -> None:
         forums = self.home.get("forums", [])
@@ -841,7 +1151,9 @@ class App:
             forum_id = forums[self.selected]["id"]
         else:
             forum_id = self.data["forum"]["id"]
-        title = self.prompt_line("NEW TOPIC", "SUBJECT:", 120)
+        title = self.prompt_line(
+            "NEW TOPIC", "SUBJECT:", 120, accept_label="Write message"
+        )
         if not title:
             return
         body = self.editor(f"COMPOSE // {title}")
@@ -901,18 +1213,87 @@ class App:
             key = win.get_wch()
             if key in ("\n", "\r", curses.KEY_ENTER):
                 return selected
-            if key in ("\x1b", "b", "B"):
+            if key == "\x1b":
                 return None
+            if isinstance(key, str):
+                pressed = key.lower()
+                for index, choice in enumerate(choices):
+                    if choice.startswith("[") and len(choice) > 2 and choice[2] == "]":
+                        if choice[1].lower() == pressed:
+                            return index
+                if pressed == "b":
+                    return None
             if key in (curses.KEY_DOWN, "j", "J"):
                 selected = min(selected + 1, len(choices) - 1)
             elif key in (curses.KEY_UP, "k", "K"):
                 selected = max(0, selected - 1)
 
+    def choose_multiple(
+        self,
+        title: str,
+        choices: list[str],
+        selected_by_default: bool = True,
+    ) -> list[int] | None:
+        if not choices:
+            return []
+        height, width = self.screen.getmaxyx()
+        box_width = min(width - 4, max(58, max(len(choice) for choice in choices) + 10))
+        box_height = min(height - 2, max(10, min(len(choices) + 5, height - 2)))
+        y, x = (height - box_height) // 2, (width - box_width) // 2
+        cursor = 0
+        selected = set(range(len(choices))) if selected_by_default else set()
+        while True:
+            win = curses.newwin(box_height, box_width, y, x)
+            win.keypad(True)
+            win.attron(self.primary)
+            win.box()
+            win.attroff(self.primary)
+            win.addnstr(0, 3, f" {title} ", box_width - 6, self.bright)
+            visible = box_height - 4
+            start = max(0, min(cursor - visible // 2, len(choices) - visible))
+            for row, choice in enumerate(choices[start : start + visible]):
+                index = start + row
+                attr = self.selected_attr if index == cursor else self.primary
+                checked = "X" if index in selected else " "
+                marker = "▶" if index == cursor else " "
+                line = f" {marker} [{checked}] {choice}".ljust(box_width - 2)
+                win.addnstr(1 + row, 1, line, box_width - 2, attr)
+            footer = "[Space] Toggle  [A]ll  [N]one  [Enter] Accept  [Esc] Cancel"
+            win.addnstr(box_height - 2, 2, footer, box_width - 4, self.accent)
+            win.refresh()
+            key = win.get_wch()
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                return sorted(selected)
+            if key == "\x1b":
+                return None
+            if key in (" ",):
+                if cursor in selected:
+                    selected.remove(cursor)
+                else:
+                    selected.add(cursor)
+            elif key in ("a", "A"):
+                selected = set(range(len(choices)))
+            elif key in ("n", "N"):
+                selected.clear()
+            elif key in (curses.KEY_DOWN, "j", "J"):
+                cursor = min(cursor + 1, len(choices) - 1)
+            elif key in (curses.KEY_UP, "k", "K"):
+                cursor = max(0, cursor - 1)
+
     def choose_theme(self) -> None:
         keys = list(THEMES)
+        shortcuts = {
+            "neon": "N",
+            "amber": "A",
+            "cyan": "C",
+            "synthwave": "S",
+            "ice": "I",
+            "red": "R",
+        }
         choices = [
-            f"{index + 1}. {THEMES[key]['name']}{'  [ACTIVE]' if key == self.theme else ''}"
-            for index, key in enumerate(keys)
+            f"[{shortcuts[key]}]{THEMES[key]['name'][1:]}"
+            f"{'  [ACTIVE]' if key == self.theme else ''}"
+            for key in keys
         ]
         selection = self.choose_from("COLOR SCHEME", choices)
         if selection is None:
@@ -923,6 +1304,28 @@ class App:
             self.theme = theme
             self.apply_theme()
             self.set_message(f"COLOR SCHEME: {THEMES[theme]['name'].upper()}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def choose_image_mode(self) -> None:
+        keys = list(IMAGE_DISPLAY_MODES)
+        active = self.home.get("profile", {}).get("image_mode", "text")
+        choices = [
+            f"[{IMAGE_MODE_KEYS[key]}]{IMAGE_DISPLAY_MODES[key][0][1:]} — "
+            f"{IMAGE_DISPLAY_MODES[key][1]}"
+            f"{'  [ACTIVE]' if key == active else ''}"
+            for key in keys
+        ]
+        selection = self.choose_from("IMAGE DISPLAY MODE", choices)
+        if selection is None:
+            return
+        image_mode = keys[selection]
+        try:
+            self.client.call("set_image_mode", image_mode=image_mode)
+            self.refresh_home()
+            self.set_message(
+                f"IMAGE VIEW MODE: {IMAGE_DISPLAY_MODES[image_mode][0].upper()}"
+            )
         except ClientError as exc:
             self.set_message(str(exc), True)
 
@@ -977,6 +1380,164 @@ class App:
         except (ClientError, OSError) as exc:
             self.set_message(str(exc), True)
 
+    def view_post_attachment(self) -> None:
+        posts = self.data.get("posts", [])
+        if not posts:
+            return
+        attachments = posts[self.selected].get("attachments", [])
+        if not attachments:
+            self.set_message("SELECTED POST HAS NO ATTACHMENTS", True)
+            return
+        choices = [
+            f"[{item['media_kind'].upper()}] {item['original_name']}  "
+            f"{human_size(item['size_bytes'])}"
+            for item in attachments
+        ]
+        selection = self.choose_from("VIEW ATTACHMENT", choices)
+        if selection is not None:
+            self.view_attachment(attachments[selection])
+
+    def view_attachment(self, item: dict[str, Any]) -> None:
+        image_mode = self.home.get("profile", {}).get("image_mode", "text")
+        if image_mode == "text":
+            self._terminal_attachment_preview(item, None, image_mode)
+            return
+        if item.get("media_kind") != "image":
+            self.set_message(
+                "INLINE PREVIEW IS FOR IMAGES; USE D TO DOWNLOAD THIS ATTACHMENT",
+                True,
+            )
+            return
+        size = int(item.get("size_bytes", 0))
+        if size > MAX_INLINE_PREVIEW_BYTES:
+            self.set_message(
+                f"IMAGE EXCEEDS {human_size(MAX_INLINE_PREVIEW_BYTES)} PREVIEW LIMIT; "
+                "USE D TO DOWNLOAD",
+                True,
+            )
+            return
+        if image_mode == "kitty" and item.get("mime_type") != "image/png":
+            self.set_message(
+                "KITTY MODE PREVIEWS PNG FILES; USE D TO DOWNLOAD THIS FORMAT",
+                True,
+            )
+            return
+        if image_mode == "sixel" and not Path("/usr/bin/img2sixel").is_file():
+            self.set_message(
+                "SIXEL PREVIEW NEEDS /usr/bin/img2sixel ON THE PI; USE D TO DOWNLOAD",
+                True,
+            )
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="cataclysmbbs-preview-") as raw_dir:
+                preview_dir = Path(raw_dir)
+                preview_dir.chmod(0o700)
+                path = self.client.download(
+                    int(item["id"]),
+                    preview_dir,
+                    lambda done, total: self.draw_progress("PREPARING PREVIEW", done, total),
+                )
+                self._terminal_attachment_preview(item, path, image_mode)
+        except (ClientError, OSError, subprocess.SubprocessError) as exc:
+            self.set_message(f"PREVIEW FAILED: {exc}", True)
+
+    def _terminal_attachment_preview(
+        self,
+        item: dict[str, Any],
+        path: Path | None,
+        image_mode: str,
+    ) -> None:
+        height, width = self.screen.getmaxyx()
+        output = sys.stdout.buffer
+        curses.def_prog_mode()
+        curses.endwin()
+        kitty_visible = False
+        try:
+            output.write(b"\x1b[2J\x1b[H")
+            heading = (
+                f"CataclysmBBS image view\r\n"
+                f"File: {item.get('original_name', 'attachment')}\r\n"
+                f"Type: {item.get('mime_type', 'unknown')}  "
+                f"Size: {human_size(int(item.get('size_bytes', 0)))}\r\n"
+                f"Topic: {item.get('topic_title', self.data.get('topic', {}).get('title', ''))}\r\n"
+                f"Mode: {IMAGE_DISPLAY_MODES.get(image_mode, IMAGE_DISPLAY_MODES['text'])[0]}\r\n\r\n"
+            )
+            output.write(heading.encode("utf-8", "replace"))
+            if path is not None and image_mode == "kitty":
+                self._write_kitty_png(output, path, width - 4, height - 9)
+                kitty_visible = True
+            elif path is not None and image_mode == "iterm2":
+                self._write_iterm2_image(output, path, width - 4, height - 9)
+            elif path is not None and image_mode == "sixel":
+                result = subprocess.run(
+                    [
+                        "/usr/bin/img2sixel",
+                        "-w",
+                        str(max(320, min(1200, (width - 4) * 10))),
+                        "-h",
+                        str(max(200, min(800, (height - 9) * 20))),
+                        str(path),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=30,
+                )
+                output.write(result.stdout)
+            else:
+                output.write(
+                    b"Text-only mode does not send terminal graphics.\r\n"
+                    b"Use D to download the attachment, or select I in Xfer to change mode.\r\n"
+                )
+            output.write(b"\r\n\r\nPress Enter to return to CataclysmBBS...")
+            output.flush()
+            sys.stdin.readline()
+        finally:
+            if kitty_visible:
+                output.write(b"\x1b_Ga=d,d=A\x1b\\")
+                output.flush()
+            curses.reset_prog_mode()
+            curses.curs_set(0)
+            self.screen.keypad(True)
+            self.screen.clear()
+            self.screen.refresh()
+
+    @staticmethod
+    def _write_kitty_png(
+        output: Any, path: Path, columns: int, rows: int
+    ) -> None:
+        first = True
+        with path.open("rb") as stream:
+            while True:
+                chunk = stream.read(3072)
+                if not chunk:
+                    break
+                next_chunk = stream.peek(1) if hasattr(stream, "peek") else b""
+                more = 1 if next_chunk else 0
+                metadata = (
+                    f"a=T,f=100,c={max(1, min(columns, 100))},"
+                    f"r={max(1, min(rows, 40))}," if first else ""
+                )
+                output.write(f"\x1b_G{metadata}m={more};".encode("ascii"))
+                output.write(base64.b64encode(chunk))
+                output.write(b"\x1b\\")
+                first = False
+
+    @staticmethod
+    def _write_iterm2_image(
+        output: Any, path: Path, columns: int, rows: int
+    ) -> None:
+        name = base64.b64encode(path.name.encode("utf-8", "replace")).decode("ascii")
+        data = base64.b64encode(path.read_bytes())
+        params = (
+            f"name={name};size={path.stat().st_size};inline=1;"
+            f"width={max(1, min(columns, 100))};"
+            f"height={max(1, min(rows, 40))};preserveAspectRatio=1"
+        )
+        output.write(f"\x1b]1337;File={params}:".encode("ascii"))
+        output.write(data)
+        output.write(b"\x07")
+
     def draw_progress(self, label: str, done: int, total: int) -> None:
         height, width = self.screen.getmaxyx()
         box_width = min(width - 6, 64)
@@ -992,6 +1553,259 @@ class App:
         win.addnstr(2, 3, "█" * filled + "░" * (bar_width - filled), bar_width, self.primary)
         win.addnstr(3, 3, f"{percent:>3}%  {human_size(done)} / {human_size(total)}", box_width - 6, self.primary)
         win.refresh()
+
+    def open_transfers(self) -> None:
+        if self.view != "files":
+            self.transfer_return = (self.view, self.data, self.selected)
+            self.transfer_post_id = None
+            if self.view == "topic":
+                posts = self.data.get("posts", [])
+                if posts and self.selected < len(posts):
+                    self.transfer_post_id = int(posts[self.selected]["id"])
+        try:
+            self.data = self.client.call("attachments")
+            self.view = "files"
+            self.selected = 0
+            valid_ids = {item["id"] for item in self.data.get("attachments", [])}
+            self.transfer_selected.intersection_update(valid_ids)
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def return_from_transfers(self) -> None:
+        if self.transfer_return is not None:
+            return_view, return_data, return_selected = self.transfer_return
+            self.transfer_return = None
+            if return_view == "topic":
+                try:
+                    topic_id = int(return_data["topic"]["id"])
+                    self.data = self.client.call("topic", topic_id=topic_id)
+                    self.view = "topic"
+                    self.selected = min(
+                        return_selected,
+                        max(0, len(self.data.get("posts", [])) - 1),
+                    )
+                except (ClientError, KeyError, TypeError, ValueError) as exc:
+                    self.refresh_home()
+                    self.view = "home"
+                    self.selected = 0
+                    self.set_message(f"COULD NOT REFRESH TOPIC: {exc}", True)
+            else:
+                self.view, self.data, self.selected = (
+                    return_view,
+                    return_data,
+                    return_selected,
+                )
+        else:
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+        self.transfer_post_id = None
+        self.transfer_selected.clear()
+
+    def handle_transfer_key(self, key: Any) -> None:
+        attachments = self.data.get("attachments", [])
+        if key in (curses.KEY_DOWN, "j", "J"):
+            self.selected = min(self.selected + 1, self.max_selection())
+            return
+        if key in (curses.KEY_UP, "k", "K"):
+            self.selected = max(0, self.selected - 1)
+            return
+        if key == " " and attachments:
+            attachment_id = attachments[self.selected]["id"]
+            if attachment_id in self.transfer_selected:
+                self.transfer_selected.remove(attachment_id)
+            else:
+                self.transfer_selected.add(attachment_id)
+            return
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "b":
+            self.return_from_transfers()
+        elif pressed == "g":
+            self.transfer_glob_select()
+        elif pressed == "u":
+            self.transfer_upload_paths()
+        elif pressed == "d":
+            self.transfer_download_selected()
+        elif pressed == "v" and attachments:
+            self.view_attachment(attachments[self.selected])
+        elif pressed == "i":
+            self.choose_image_mode()
+        elif pressed == "r":
+            self.open_transfers()
+            self.set_message("TRANSFER LIST REFRESHED")
+        elif pressed == "m":
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+        elif pressed == "p":
+            self.open_messages("inbox")
+        elif pressed == "s":
+            self.search()
+        elif pressed == "t":
+            self.choose_theme()
+        elif pressed == "h":
+            self.previous_view = "files"
+            self.view = "help"
+        elif pressed == "o":
+            self.open_admin()
+
+    def _home_confined_path(self, raw_path: str) -> Path:
+        path = Path(raw_path)
+        if not path.is_absolute():
+            raise ClientError("FULL ABSOLUTE PATH REQUIRED")
+        home = Path.home().resolve()
+        resolved = path.resolve(strict=False)
+        try:
+            resolved.relative_to(home)
+        except ValueError as exc:
+            raise ClientError(f"PATH MUST REMAIN UNDER {home}") from exc
+        return resolved
+
+    def transfer_upload_paths(self) -> None:
+        if self.transfer_post_id is None:
+            self.set_message(
+                "OPEN A TOPIC, SELECT YOUR POST, THEN PRESS X TO SET THE UPLOAD TARGET",
+                True,
+            )
+            return
+        default_pattern = str(self.uploads_dir / "*")
+        pattern = self.prompt_line(
+            "BOARD UPLOAD",
+            "FULL PATH OR WILDCARD:",
+            4096,
+            initial=default_pattern,
+            accept_label="Find files",
+        )
+        if not pattern:
+            return
+        try:
+            pattern_path = Path(pattern)
+            if not pattern_path.is_absolute():
+                raise ClientError("FULL ABSOLUTE PATH REQUIRED")
+            home = Path.home().resolve()
+            try:
+                pattern_path.parent.resolve(strict=False).relative_to(home)
+            except ValueError as exc:
+                raise ClientError(f"PATH MUST REMAIN UNDER {home}") from exc
+            matches = glob.glob(pattern)
+            if not matches:
+                if glob.has_magic(pattern):
+                    raise ClientError(f"NO FILES MATCH: {pattern}")
+                raise ClientError(f"FILE NOT FOUND: {pattern}")
+            files: list[Path] = []
+            seen: set[Path] = set()
+            for match in matches:
+                source = Path(match)
+                if source.is_symlink():
+                    continue
+                resolved = self._home_confined_path(str(source))
+                if (
+                    resolved not in seen
+                    and resolved.is_file()
+                    and os.access(resolved, os.R_OK)
+                ):
+                    seen.add(resolved)
+                    files.append(resolved)
+            files.sort(key=lambda item: str(item).lower())
+            if not files:
+                raise ClientError("MATCHES CONTAIN NO READABLE REGULAR FILES")
+            if len(files) > 50:
+                raise ClientError("WILDCARD MATCHES MORE THAN THE 50-FILE BATCH LIMIT")
+            chosen = self.choose_multiple(
+                "SELECT FILES TO UPLOAD",
+                [f"{item.name}  {human_size(item.stat().st_size)}" for item in files],
+            )
+            if chosen is None:
+                return
+            selected_files = [files[index] for index in chosen]
+            if not selected_files:
+                raise ClientError("NO FILES SELECTED")
+            total_bytes = sum(item.stat().st_size for item in selected_files)
+            completed_bytes = 0
+            for index, item in enumerate(selected_files, start=1):
+                base = completed_bytes
+                self.client.upload(
+                    self.transfer_post_id,
+                    item,
+                    lambda done, _total, i=index, name=item.name, base_done=base: self.draw_progress(
+                        f"UPLOAD {i}/{len(selected_files)} {name}",
+                        base_done + done,
+                        total_bytes,
+                    ),
+                )
+                completed_bytes += item.stat().st_size
+            self.open_transfers()
+            self.set_message(
+                f"UPLOADED {len(selected_files)} FILES TO POST #{self.transfer_post_id}"
+            )
+        except (ClientError, OSError) as exc:
+            self.set_message(str(exc), True)
+
+    def transfer_glob_select(self) -> None:
+        pattern = self.prompt_line(
+            "SELECT DOWNLOADS",
+            "ATTACHMENT NAME WILDCARD:",
+            160,
+            initial="*",
+            accept_label="Select matches",
+        )
+        if not pattern:
+            return
+        matches = {
+            item["id"]
+            for item in self.data.get("attachments", [])
+            if fnmatch.fnmatchcase(item["original_name"], pattern)
+        }
+        if not matches:
+            self.set_message(f"NO ATTACHMENTS MATCH: {pattern}", True)
+            return
+        self.transfer_selected.update(matches)
+        self.set_message(f"SELECTED {len(matches)} MATCHING ATTACHMENTS")
+
+    def transfer_download_selected(self) -> None:
+        items = [
+            item
+            for item in self.data.get("attachments", [])
+            if item["id"] in self.transfer_selected
+        ]
+        if not items:
+            self.set_message("SELECT ONE OR MORE ATTACHMENTS WITH SPACE OR GLOB", True)
+            return
+        raw_destination = self.prompt_line(
+            "BOARD DOWNLOAD",
+            "FULL DESTINATION DIRECTORY:",
+            4096,
+            initial=str(self.downloads_dir),
+            accept_label="Export files",
+        )
+        if not raw_destination:
+            return
+        try:
+            destination = self._home_confined_path(raw_destination)
+            if destination.exists() and not destination.is_dir():
+                raise ClientError(f"DESTINATION IS NOT A DIRECTORY: {destination}")
+            destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+            total_bytes = sum(int(item["size_bytes"]) for item in items)
+            completed_bytes = 0
+            for index, item in enumerate(items, start=1):
+                base = completed_bytes
+                self.client.download(
+                    item["id"],
+                    destination,
+                    lambda done, _total, i=index, name=item["original_name"], base_done=base: self.draw_progress(
+                        f"DOWNLOAD {i}/{len(items)} {name}",
+                        base_done + done,
+                        total_bytes,
+                    ),
+                )
+                completed_bytes += int(item["size_bytes"])
+            count = len(items)
+            self.transfer_selected.clear()
+            self.set_message(f"DOWNLOADED {count} FILES TO {destination}")
+        except (ClientError, OSError) as exc:
+            self.set_message(str(exc), True)
 
     def search(self) -> None:
         query = self.prompt_line("SEARCH", "QUERY:", 80)
@@ -1031,10 +1845,12 @@ class App:
         if not recipient:
             return
         if subject is None:
-            subject = self.prompt_line("PRIVATE MESSAGE", "SUBJECT:", 120)
+            subject = self.prompt_line(
+                "PRIVATE MESSAGE", "SUBJECT:", 120, accept_label="Write message"
+            )
         if not subject:
             return
-        body = self.editor(f"PRIVATE MESSAGE TO @{recipient}")
+        body = self.editor(f"PRIVATE MESSAGE TO @{recipient}", submit_label="Send")
         if not body:
             return
         try:
@@ -1057,6 +1873,356 @@ class App:
         if not subject.lower().startswith("re:"):
             subject = f"Re: {subject}"
         self.compose_message(recipient, subject)
+
+    def open_admin(self) -> None:
+        if self.home.get("profile", {}).get("role") != "admin":
+            self.set_message("ADMINISTRATOR ACCESS REQUIRED", True)
+            return
+        if self.view not in {"admin", "admin_users"}:
+            self.admin_return = (self.view, self.data, self.selected)
+        self.view = "admin"
+        self.data = {}
+        self.selected = 0
+
+    def return_from_admin(self) -> None:
+        if self.admin_return is not None:
+            self.view, self.data, self.selected = self.admin_return
+            self.admin_return = None
+        else:
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+
+    def handle_admin_key(self, key: Any) -> None:
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "b":
+            self.return_from_admin()
+        elif pressed == "d":
+            self.admin_delete_topic()
+        elif pressed == "r":
+            self.admin_delete_post()
+        elif pressed == "u":
+            self.open_admin_users()
+        elif pressed == "v":
+            self.admin_board_status()
+        elif pressed == "m":
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+        elif pressed == "p":
+            self.open_messages("inbox")
+        elif pressed == "x":
+            self.open_transfers()
+        elif pressed == "s":
+            self.search()
+        elif pressed == "t":
+            self.choose_theme()
+        elif pressed == "h":
+            self.previous_view = "admin"
+            self.view = "help"
+
+    def handle_admin_users_key(self, key: Any) -> None:
+        if key in (curses.KEY_DOWN, "j", "J"):
+            self.selected = min(self.selected + 1, self.max_selection())
+            return
+        if key in (curses.KEY_UP, "k", "K"):
+            self.selected = max(0, self.selected - 1)
+            return
+        if key in (curses.KEY_ENTER, "\n", "\r"):
+            self.admin_edit_user()
+            return
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "b":
+            self.view = "admin"
+            self.data = {}
+            self.selected = 0
+        elif pressed == "n":
+            self.admin_add_user()
+        elif pressed == "e":
+            self.admin_edit_user()
+        elif pressed == "d":
+            self.admin_delete_user()
+        elif pressed == "m":
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+        elif pressed == "p":
+            self.open_messages("inbox")
+        elif pressed == "x":
+            self.open_transfers()
+        elif pressed == "s":
+            self.search()
+        elif pressed == "t":
+            self.choose_theme()
+        elif pressed == "h":
+            self.previous_view = "admin_users"
+            self.view = "help"
+
+    def open_admin_users(self) -> None:
+        try:
+            self.data = self.client.call("directory", include_inactive=True)
+            self.view = "admin_users"
+            self.selected = 0
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_board_status(self) -> None:
+        self.refresh_home()
+        stats = self.home.get("stats", {})
+        self.choose_from(
+            "BOARD STATUS",
+            [
+                f"Active users: {stats.get('users', 0)}",
+                f"Topics: {stats.get('topics', 0)}",
+                f"Posts: {stats.get('posts', 0)}",
+                f"Attachments: {stats.get('files', 0)}",
+                f"Your unread private mail: {stats.get('unread_messages', 0)}",
+                "Service audit log: journalctl -u cataclysmbbs.service",
+            ],
+        )
+
+    def _admin_selected_topic(self) -> tuple[int, str, int] | None:
+        if not self.admin_return:
+            return None
+        context_view, context_data, context_selected = self.admin_return
+        if context_view == "topic":
+            topic = context_data.get("topic", {})
+            return int(topic["id"]), topic["title"], int(topic["forum_id"])
+        if context_view == "forum":
+            topics = context_data.get("topics", [])
+            if topics and context_selected < len(topics):
+                topic = topics[context_selected]
+                return int(topic["id"]), topic["title"], int(context_data["forum"]["id"])
+        return None
+
+    def admin_delete_topic(self) -> None:
+        selected = self._admin_selected_topic()
+        if selected is None:
+            self.set_message("OPEN OR SELECT A TOPIC BEFORE USING ADMIN", True)
+            return
+        topic_id, title, forum_id = selected
+        confirmation = self.prompt_line(
+            "DELETE TOPIC",
+            f"TYPE DELETE TO REMOVE #{topic_id}:",
+            16,
+        )
+        if confirmation != "DELETE":
+            self.set_message("TOPIC DELETION CANCELLED", True)
+            return
+        try:
+            result = self.client.call("admin_delete_topic", topic_id=topic_id)
+            self.data = self.client.call("forum", forum_id=forum_id)
+            self.view = "forum"
+            self.selected = 0
+            self.admin_return = None
+            self.refresh_home()
+            self.set_message(f"DELETED TOPIC #{topic_id}: {clipped(title, 40)}")
+            if result.get("orphaned_files"):
+                self.set_message(
+                    f"TOPIC DELETED; {result['orphaned_files']} FILES NEED MANUAL CLEANUP",
+                    True,
+                )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_delete_post(self) -> None:
+        if not self.admin_return or self.admin_return[0] != "topic":
+            self.set_message("OPEN A TOPIC AND SELECT A POST FIRST", True)
+            return
+        _view, context_data, context_selected = self.admin_return
+        posts = context_data.get("posts", [])
+        if not posts or context_selected >= len(posts):
+            self.set_message("NO POST SELECTED", True)
+            return
+        post = posts[context_selected]
+        topic_id = int(context_data["topic"]["id"])
+        confirmation = self.prompt_line(
+            "DELETE POST",
+            f"TYPE {post['id']} TO CONFIRM:",
+            16,
+        )
+        if confirmation != str(post["id"]):
+            self.set_message("POST DELETION CANCELLED", True)
+            return
+        try:
+            result = self.client.call("admin_delete_post", post_id=post["id"])
+            self.data = self.client.call("topic", topic_id=topic_id)
+            self.view = "topic"
+            self.selected = min(context_selected, max(0, len(self.data["posts"]) - 1))
+            self.admin_return = None
+            self.refresh_home()
+            self.set_message(f"DELETED POST #{post['id']} BY @{post['author']}")
+            if result.get("orphaned_files"):
+                self.set_message(
+                    f"POST DELETED; {result['orphaned_files']} FILES NEED MANUAL CLEANUP",
+                    True,
+                )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def _run_admin_command(self, arguments: list[str]) -> str:
+        command = ["/usr/bin/sudo", "-n", "/usr/local/sbin/bb-admin", *arguments]
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ClientError(f"OS account operation failed: {exc}") from exc
+        output = (completed.stdout or completed.stderr).strip()
+        if completed.returncode != 0:
+            raise ClientError(output or "OS account operation failed")
+        return output
+
+    def admin_add_user(self) -> None:
+        username = self.prompt_line("CREATE USER", "OS USERNAME:", 32)
+        if not username:
+            return
+        username = username.lower()
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", username):
+            self.set_message("INVALID OS USERNAME", True)
+            return
+        public_key = self.paste_box(
+            "CREATE USER // SSH KEY",
+            "Paste the complete public SSH key below:",
+        )
+        if public_key is None:
+            return
+        if not valid_public_key(public_key):
+            self.set_message("INVALID OPENSSH PUBLIC KEY", True)
+            return
+        shell_choice = self.choose_from(
+            "ACCOUNT SHELL",
+            [
+                "[R]estricted: BBS and SFTP only",
+                "[S]tandard Linux shell",
+                "[C]ancel",
+            ],
+        )
+        if shell_choice is None or shell_choice == 2:
+            return
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix="cataclysmbbs-key-",
+                delete=False,
+            ) as stream:
+                stream.write(public_key + "\n")
+                temp_path = Path(stream.name)
+            os.chmod(temp_path, 0o600)
+            arguments = ["user-add", username, "--key", str(temp_path)]
+            if shell_choice == 0:
+                arguments.append("--restricted")
+            self._run_admin_command(arguments)
+            self.open_admin_users()
+            self.refresh_home()
+            self.set_message(f"CREATED USER @{username}")
+        except (ClientError, OSError) as exc:
+            self.set_message(str(exc), True)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    def admin_edit_user(self) -> None:
+        users = self.data.get("users", [])
+        if not users:
+            return
+        user = users[self.selected]
+        display_name = self.prompt_line(
+            "MODIFY USER",
+            f"DISPLAY NAME FOR @{user['username']}:",
+            48,
+            initial=user["display_name"],
+        )
+        if not display_name:
+            return
+        role_choice = self.choose_from(
+            "USER ROLE",
+            ["[M]ember", "[O]perator / moderator", "[A]dministrator"],
+        )
+        if role_choice is None:
+            return
+        roles = ("member", "moderator", "admin")
+        state_choice = self.choose_from(
+            "ACCOUNT STATE",
+            ["[A]ctive", "[S]uspended"],
+        )
+        if state_choice is None:
+            return
+        try:
+            self.client.call(
+                "admin_update_user",
+                target_username=user["username"],
+                display_name=display_name,
+                role=roles[role_choice],
+                active=state_choice == 0,
+            )
+            selected = self.selected
+            self.open_admin_users()
+            self.selected = min(selected, self.max_selection())
+            self.refresh_home()
+            self.set_message(f"UPDATED USER @{user['username']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_delete_user(self) -> None:
+        users = self.data.get("users", [])
+        if not users:
+            return
+        user = users[self.selected]
+        confirmation = self.prompt_line(
+            "DELETE USER",
+            f"TYPE {user['username']} TO CONFIRM:",
+            32,
+        )
+        if confirmation != user["username"]:
+            self.set_message("USER DELETION CANCELLED", True)
+            return
+        scope = self.choose_from(
+            "DELETE USER",
+            [
+                "[B]BS account and access only",
+                "[O]S account plus BBS account",
+                "[C]ancel",
+            ],
+        )
+        if scope is None or scope == 2:
+            return
+        try:
+            self.client.call(
+                "admin_delete_user",
+                target_username=user["username"],
+            )
+            os_warning = ""
+            if scope == 1:
+                try:
+                    self._run_admin_command(
+                        ["os-user-delete", user["username"]]
+                    )
+                except ClientError as exc:
+                    os_warning = str(exc)
+            self.open_admin_users()
+            self.refresh_home()
+            if os_warning:
+                self.set_message(
+                    f"BBS USER BLOCKED; OS DELETE FAILED: {os_warning}",
+                    True,
+                )
+            else:
+                self.set_message(
+                    f"DELETED USER @{user['username']}; PUBLIC POSTS PRESERVED"
+                )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

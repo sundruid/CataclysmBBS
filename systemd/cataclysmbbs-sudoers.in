@@ -1,0 +1,3 @@
+# CataclysmBBS operator actions. Installed with @ADMIN_USER@ replaced.
+# Argument parsing and account safeguards are enforced by bb-admin.
+@ADMIN_USER@ ALL=(root) NOPASSWD: /usr/local/sbin/bb-admin user-add *, /usr/local/sbin/bb-admin os-user-delete *

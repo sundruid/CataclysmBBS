@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import pwd
 import tempfile
 import threading
@@ -9,7 +10,7 @@ from pathlib import Path
 from neonbbs.client import BBSClient
 from neonbbs.core import BBSCore
 from neonbbs.service import NeonServer, RequestHandler
-from neonbbs.ui import build_home_snapshot
+from neonbbs.ui import App, build_home_snapshot, normalize_public_key, valid_public_key
 
 
 class ServiceTests(unittest.TestCase):
@@ -42,6 +43,33 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("CataclysmBBS", snapshot)
         self.assertIn("[P]rivate", snapshot)
         self.assertIn("General Transmission", snapshot)
+
+class UtilityTests(unittest.TestCase):
+    def test_public_key_paste_normalization_and_validation(self) -> None:
+        pasted = "ssh-ed25519   AAAAC3NzaC1lZDI1NTE5AAAAIGExampleKey==\n alice@laptop"
+        normalized = normalize_public_key(pasted)
+        self.assertEqual(
+            normalized,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGExampleKey== alice@laptop",
+        )
+        self.assertTrue(valid_public_key(normalized))
+        self.assertFalse(valid_public_key("not-a-public-key"))
+
+    def test_inline_image_protocol_writers(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_dir:
+            image = Path(raw_dir) / "tiny.png"
+            image.write_bytes(b"\x89PNG\r\n\x1a\npreview")
+
+            kitty = io.BytesIO()
+            App._write_kitty_png(kitty, image, 60, 20)
+            self.assertIn(b"\x1b_Ga=T,f=100,c=60,r=20,m=0;", kitty.getvalue())
+            self.assertTrue(kitty.getvalue().endswith(b"\x1b\\"))
+
+            iterm = io.BytesIO()
+            App._write_iterm2_image(iterm, image, 60, 20)
+            self.assertIn(b"\x1b]1337;File=", iterm.getvalue())
+            self.assertIn(b";inline=1;width=60;height=20;", iterm.getvalue())
+            self.assertTrue(iterm.getvalue().endswith(b"\x07"))
 
 
 if __name__ == "__main__":

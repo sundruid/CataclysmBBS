@@ -26,8 +26,9 @@ they never join the data-owner group.
 
 ## Components
 
-- `neonbbs.ui`: responsive curses screens, composers, themes, directory,
-  mailbox, and transfer workflow.
+- `neonbbs.ui`: responsive curses screens, letter-driven composers, themes,
+  directory, mailbox, operator console, batch transfers, and optional terminal
+  image protocols.
 - `neonbbs.client`: Unix-socket protocol, chunked upload/download, and checksum
   verification.
 - `neonbbs.service`: OS peer authentication, request dispatch, structured audit
@@ -50,21 +51,33 @@ attachment directories are `0700`, owned by
 
 Roles are `member`, `moderator`, and `admin`. A member can attach only to their
 own post. Private messages are visible only to their sender and recipient.
+Suspended or blocked accounts are refused before request dispatch.
 
 ## Transfers
 
-SFTP uploads land in `~/bbs-files/uploads`. When a member attaches a file, the
-client reads and sends it in bounded chunks. The service enforces the declared
-size, hashes the bytes, assigns an opaque stored name, and records media
-metadata.
+SFTP uploads normally land in `~/bbs-files/uploads`. The TUI accepts an
+absolute server-side path or wildcard, confines resolved paths to the current
+OS user's home, filters symlinks/non-files, and caps a batch at 50 files. When a
+member attaches a file, the client reads and sends it in bounded chunks. The
+service enforces the declared size, hashes the bytes, assigns an opaque stored
+name, and records media metadata.
 
 Downloads reverse the process into a temporary user-owned file. The client
-checks SHA-256 before atomically placing it in `~/bbs-files/downloads`.
+checks SHA-256 before atomically placing it in a home-confined destination.
+Aggregate progress is calculated across each selected batch.
+
+Inline viewing is a client-side presentation feature. Text-only is the safe
+default; users explicitly choose Kitty, iTerm2, or Sixel. Preview content is
+downloaded through the same authenticated, checksum-verifying client into a
+mode-`0700` temporary directory. The TUI sends terminal-specific graphics
+sequences only for image attachments within the 8 MiB preview limit, then
+removes the temporary file.
 
 ## Data model
 
-The primary entities are users, forums, topics, posts, topic reads,
-attachments, and private messages. Foreign keys and targeted indexes preserve
+The primary entities are users, blocked users, forums, topics, posts, topic
+reads, attachments, and private messages. Per-user theme and image display mode
+are stored on the user row. Foreign keys and targeted indexes preserve
 relationships and keep topic/mail screens responsive. SQLite uses WAL mode and
 a busy timeout for concurrent terminal sessions.
 

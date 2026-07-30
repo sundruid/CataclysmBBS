@@ -42,6 +42,16 @@ sudo passwd alice
 
 Public keys are preferred. Remove or lock abandoned OS accounts promptly.
 
+The enrolled administrator can perform the same account workflow inside the
+TUI: press `o`, then `u`, then `n`. The public key is pasted into a dedicated
+multiline box and is used only to populate the user's OpenSSH
+`authorized_keys`; it is not stored in the BBS database or service journal.
+
+The installer creates `/etc/sudoers.d/cataclysmbbs` so the enrolled
+administrator can run only the `bb-admin user-add` and `bb-admin
+os-user-delete` command forms without an interactive sudo prompt. Re-run the
+installer with the desired administrator if that OS account changes.
+
 ## Roles
 
 ```sh
@@ -50,6 +60,35 @@ sudo bb-admin role alice admin
 sudo bb-admin role alice member
 sudo bb-admin user-list
 ```
+
+From the TUI, press `o`, then `u`. `Enter`/`e` modifies the selected member,
+`n` creates a member, and `d` deletes one. Suspending a user keeps the account
+and public content but refuses BBS login. BBS deletion blocks silent
+re-registration, deletes that user's private-message participation, and
+reassigns their public topics/posts to `Deleted User`. The optional OS deletion
+uses `userdel` without `--remove`, preserving the home directory.
+
+## Transfers and image viewing
+
+SFTP runs as a separate SSH subsystem; the curses session cannot browse the
+filesystem of the computer running the terminal. Move local files to the Pi in
+a second session:
+
+```sh
+sftp pi
+```
+
+In the TUI, select a post and press `x` to make it the upload target. Press `u`
+and enter a full server-side path or wildcard under the current user's home.
+Choose multiple matching files with `Space`; the TUI reports aggregate byte and
+file progress. For downloads, use `Space` or `g` to select attachments, press
+`d`, and enter a full destination directory under the current user's home.
+
+Press `i` in the Transfer Center to save an image display mode, then `v` on an
+image. Text-only is the default. Kitty mode accepts PNG. iTerm2 mode sends the
+documented OSC 1337 inline-image sequence. Sixel mode is available when
+`/usr/bin/img2sixel` is installed. Other formats, videos, and oversized images
+remain downloadable.
 
 ## Health and logs
 

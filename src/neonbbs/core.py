@@ -19,6 +19,7 @@ from .db import connect, initialize
 USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 THEMES = {"neon", "amber", "cyan", "synthwave", "ice", "red"}
+IMAGE_MODES = {"text", "kitty", "iterm2", "sixel"}
 
 
 class BBSException(Exception):
@@ -90,13 +91,22 @@ class BBSCore:
     def register_user(self, conn: sqlite3.Connection, username: str) -> None:
         if not USERNAME_RE.fullmatch(username):
             raise BBSException("unsupported OS username")
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO users(username, display_name)
-            VALUES (?, ?)
-            """,
-            (username, username),
-        )
+        if username == "deleted_user":
+            raise BBSException("reserved OS username")
+        if conn.execute(
+            "SELECT 1 FROM blocked_users WHERE username = ?", (username,)
+        ).fetchone():
+            raise BBSException("this BBS account has been deleted or blocked")
+        user = conn.execute(
+            "SELECT active FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if user is None:
+            conn.execute(
+                "INSERT INTO users(username, display_name) VALUES (?, ?)",
+                (username, username),
+            )
+        elif not user["active"]:
+            raise BBSException("this BBS account is suspended")
         conn.execute(
             "UPDATE users SET last_seen_at = CURRENT_TIMESTAMP WHERE username = ?",
             (username,),
@@ -117,11 +127,17 @@ class BBSCore:
                 "new_topic": self._new_topic,
                 "reply": self._reply,
                 "search": self._search,
+                "attachments": self._attachments,
                 "set_theme": self._set_theme,
+                "set_image_mode": self._set_image_mode,
                 "directory": self._directory,
                 "messages": self._messages,
                 "message": self._message,
                 "send_message": self._send_message,
+                "admin_update_user": self._admin_update_user,
+                "admin_delete_user": self._admin_delete_user,
+                "admin_delete_topic": self._admin_delete_topic,
+                "admin_delete_post": self._admin_delete_post,
                 "upload_begin": self._upload_begin,
                 "upload_chunk": self._upload_chunk,
                 "upload_finish": self._upload_finish,
@@ -178,7 +194,8 @@ class BBSCore:
         stats = dict(
             conn.execute(
                 """
-                SELECT (SELECT COUNT(*) FROM users) AS users,
+                SELECT (SELECT COUNT(*) FROM users
+                         WHERE active = 1 AND username != 'deleted_user') AS users,
                        (SELECT COUNT(*) FROM topics) AS topics,
                        (SELECT COUNT(*) FROM posts) AS posts,
                        (SELECT COUNT(*) FROM attachments) AS files,
@@ -191,7 +208,10 @@ class BBSCore:
         )
         profile = dict(
             conn.execute(
-                "SELECT username, display_name, role, theme, joined_at FROM users WHERE username = ?",
+                """
+                SELECT username, display_name, role, theme, image_mode, active, joined_at
+                  FROM users WHERE username = ?
+                """,
                 (username,),
             ).fetchone()
         )
@@ -370,17 +390,58 @@ class BBSCore:
         conn.execute("UPDATE users SET theme = ? WHERE username = ?", (theme, username))
         return {"theme": theme}
 
-    def _directory(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
-        users = [
+    def _set_image_mode(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, str]:
+        image_mode = args.get("image_mode")
+        if image_mode not in IMAGE_MODES:
+            raise BBSException("unknown image display mode")
+        conn.execute(
+            "UPDATE users SET image_mode = ? WHERE username = ?",
+            (image_mode, username),
+        )
+        return {"image_mode": image_mode}
+
+    def _attachments(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        rows = [
             dict(row)
             for row in conn.execute(
                 """
-                SELECT u.username, u.display_name, u.role, u.joined_at, u.last_seen_at,
+                SELECT a.id, a.original_name, a.size_bytes, a.mime_type,
+                       a.media_kind, a.sha256, a.created_at,
+                       p.id AS post_id, p.author AS post_author,
+                       t.id AS topic_id, t.title AS topic_title,
+                       f.name AS forum_name
+                  FROM attachments a
+                  JOIN posts p ON p.id = a.post_id
+                  JOIN topics t ON t.id = p.topic_id
+                  JOIN forums f ON f.id = t.forum_id
+              ORDER BY a.created_at DESC, a.id DESC
+                 LIMIT 500
+                """
+            )
+        ]
+        return {"attachments": rows}
+
+    def _directory(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        include_inactive = bool(args.get("include_inactive", False))
+        if include_inactive:
+            self._require_admin(conn, username)
+        active_filter = "" if include_inactive else "AND u.active = 1"
+        users = [
+            dict(row)
+            for row in conn.execute(
+                f"""
+                SELECT u.username, u.display_name, u.role, u.active,
+                       u.joined_at, u.last_seen_at,
                        COUNT(DISTINCT p.id) AS posts,
                        COUNT(DISTINCT t.id) AS topics
                   FROM users u
              LEFT JOIN posts p ON p.author = u.username
              LEFT JOIN topics t ON t.author = u.username
+                 WHERE u.username != 'deleted_user' {active_filter}
               GROUP BY u.username
               ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END,
                        u.username COLLATE NOCASE
@@ -452,7 +513,10 @@ class BBSCore:
         ).lower()
         if not USERNAME_RE.fullmatch(recipient):
             raise BBSException("invalid recipient")
-        if not conn.execute("SELECT 1 FROM users WHERE username = ?", (recipient,)).fetchone():
+        if not conn.execute(
+            "SELECT 1 FROM users WHERE username = ? AND active = 1",
+            (recipient,),
+        ).fetchone():
             raise BBSException("recipient not found")
         subject = clean_text(args.get("subject"), name="subject", minimum=1, maximum=120)
         body = clean_text(args.get("body"), name="message", minimum=1, maximum=12000)
@@ -464,6 +528,214 @@ class BBSCore:
             (username, recipient, subject, body),
         )
         return {"message_id": int(cur.lastrowid)}
+
+    def _require_admin(self, conn: sqlite3.Connection, username: str) -> None:
+        row = conn.execute(
+            "SELECT role, active FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if not row or not row["active"] or row["role"] != "admin":
+            raise BBSException("administrator access required")
+
+    def _admin_update_user(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        target = clean_text(
+            args.get("target_username"),
+            name="username",
+            minimum=1,
+            maximum=32,
+        ).lower()
+        if target == "deleted_user":
+            raise BBSException("reserved account cannot be modified")
+        if not conn.execute(
+            "SELECT 1 FROM users WHERE username = ?", (target,)
+        ).fetchone():
+            raise BBSException("user not found")
+        display_name = clean_text(
+            args.get("display_name"),
+            name="display name",
+            minimum=1,
+            maximum=48,
+        )
+        role = args.get("role")
+        if role not in {"member", "moderator", "admin"}:
+            raise BBSException("invalid role")
+        active_value = args.get("active")
+        if active_value not in {True, False, 0, 1}:
+            raise BBSException("invalid active status")
+        active = int(bool(active_value))
+        if target == username and (role != "admin" or not active):
+            raise BBSException("you cannot demote or suspend your own admin account")
+        conn.execute(
+            """
+            UPDATE users
+               SET display_name = ?, role = ?, active = ?
+             WHERE username = ?
+            """,
+            (display_name, role, active, target),
+        )
+        return {
+            "username": target,
+            "display_name": display_name,
+            "role": role,
+            "active": active,
+        }
+
+    def _admin_delete_user(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        target = clean_text(
+            args.get("target_username"),
+            name="username",
+            minimum=1,
+            maximum=32,
+        ).lower()
+        if target in {username, "deleted_user"}:
+            raise BBSException("you cannot delete this account")
+        if not conn.execute(
+            "SELECT 1 FROM users WHERE username = ?", (target,)
+        ).fetchone():
+            raise BBSException("user not found")
+        counts = dict(
+            conn.execute(
+                """
+                SELECT (SELECT COUNT(*) FROM topics WHERE author = ?) AS topics,
+                       (SELECT COUNT(*) FROM posts WHERE author = ?) AS posts,
+                       (SELECT COUNT(*) FROM private_messages
+                         WHERE sender = ? OR recipient = ?) AS messages
+                """,
+                (target, target, target, target),
+            ).fetchone()
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                """
+                INSERT INTO blocked_users(username, blocked_by, reason)
+                VALUES (?, ?, 'deleted by administrator')
+                ON CONFLICT(username) DO UPDATE SET
+                    blocked_by = excluded.blocked_by,
+                    reason = excluded.reason,
+                    blocked_at = CURRENT_TIMESTAMP
+                """,
+                (target, username),
+            )
+            conn.execute(
+                "DELETE FROM private_messages WHERE sender = ? OR recipient = ?",
+                (target, target),
+            )
+            conn.execute(
+                "UPDATE topics SET author = 'deleted_user' WHERE author = ?",
+                (target,),
+            )
+            conn.execute(
+                "UPDATE posts SET author = 'deleted_user' WHERE author = ?",
+                (target,),
+            )
+            conn.execute(
+                "UPDATE attachments SET uploader = 'deleted_user' WHERE uploader = ?",
+                (target,),
+            )
+            conn.execute("DELETE FROM users WHERE username = ?", (target,))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return {"username": target, "preserved": counts}
+
+    def _admin_delete_topic(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            topic_id = int(args.get("topic_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid topic")
+        row = conn.execute(
+            "SELECT title FROM topics WHERE id = ?", (topic_id,)
+        ).fetchone()
+        if not row:
+            raise BBSException("topic not found")
+        stored_names = [
+            item["stored_name"]
+            for item in conn.execute(
+                """
+                SELECT a.stored_name
+                  FROM attachments a JOIN posts p ON p.id = a.post_id
+                 WHERE p.topic_id = ?
+                """,
+                (topic_id,),
+            )
+        ]
+        conn.execute("DELETE FROM topics WHERE id = ?", (topic_id,))
+        orphaned = self._remove_attachment_files(stored_names)
+        return {
+            "topic_id": topic_id,
+            "title": row["title"],
+            "orphaned_files": orphaned,
+        }
+
+    def _admin_delete_post(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            post_id = int(args.get("post_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid post")
+        row = conn.execute(
+            """
+            SELECT p.topic_id, p.author,
+                   (SELECT MIN(first.id) FROM posts first
+                     WHERE first.topic_id = p.topic_id) AS opening_post_id
+              FROM posts p WHERE p.id = ?
+            """,
+            (post_id,),
+        ).fetchone()
+        if not row:
+            raise BBSException("post not found")
+        if row["opening_post_id"] == post_id:
+            raise BBSException("delete the topic to remove its opening post")
+        stored_names = [
+            item["stored_name"]
+            for item in conn.execute(
+                "SELECT stored_name FROM attachments WHERE post_id = ?",
+                (post_id,),
+            )
+        ]
+        conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+        conn.execute(
+            """
+            UPDATE topics
+               SET updated_at = COALESCE(
+                   (SELECT MAX(created_at) FROM posts WHERE topic_id = ?),
+                   updated_at
+               )
+             WHERE id = ?
+            """,
+            (row["topic_id"], row["topic_id"]),
+        )
+        orphaned = self._remove_attachment_files(stored_names)
+        return {
+            "post_id": post_id,
+            "topic_id": row["topic_id"],
+            "author": row["author"],
+            "orphaned_files": orphaned,
+        }
+
+    def _remove_attachment_files(self, stored_names: list[str]) -> int:
+        failures = 0
+        for stored_name in stored_names:
+            if Path(stored_name).name != stored_name:
+                failures += 1
+                continue
+            try:
+                (self.attachments_dir / stored_name).unlink(missing_ok=True)
+            except OSError:
+                failures += 1
+        return failures
 
     def _can_attach(self, conn: sqlite3.Connection, username: str, post_id: int) -> None:
         row = conn.execute(

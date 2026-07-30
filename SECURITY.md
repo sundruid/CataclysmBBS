@@ -35,6 +35,14 @@ tokens, or uploaded media in a report.
 - Private messages can be retrieved only by their sender or recipient.
 - Service logs record usernames and operation context but intentionally omit
   post bodies, private-message bodies, file contents, tokens, and keys.
+- Transfer paths must be absolute, resolve under the authenticated OS user's
+  home, and cannot select symlinks; batches are capped at 50 files.
+- Terminal image viewing is opt-in, limited to image attachments of at most
+  8 MiB, and uses a checksum-verified temporary copy. Text-only remains the
+  default and download fallback.
+- OS-user creation/deletion from the TUI is limited by a generated sudoers rule
+  to two guarded `bb-admin` command forms. Account deletion refuses the current
+  administrator, root, and the service account, and preserves home directories.
 
 Administrators should use SSH public-key authentication, disable unused
 accounts promptly, keep Debian security updates current, and review

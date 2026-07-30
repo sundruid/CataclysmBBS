@@ -90,12 +90,13 @@ def cmd_init(args: argparse.Namespace) -> None:
     try:
         conn.execute(
             """
-            INSERT INTO users(username, display_name, role)
-            VALUES (?, ?, 'admin')
-            ON CONFLICT(username) DO UPDATE SET role = 'admin'
+            INSERT INTO users(username, display_name, role, active)
+            VALUES (?, ?, 'admin', 1)
+            ON CONFLICT(username) DO UPDATE SET role = 'admin', active = 1
             """,
             (username, username),
         )
+        conn.execute("DELETE FROM blocked_users WHERE username = ?", (username,))
         seed_welcome(conn, username)
     finally:
         conn.close()
@@ -119,8 +120,13 @@ def install_key(username: str, key_path: Path) -> None:
         key = key_path.read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise AdminError(f"cannot read public key: {exc}") from exc
-    if not re.match(r"^(ssh-(rsa|ed25519)|ecdsa-sha2-|sk-ssh-)", key):
+    if not re.match(
+        r"^(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\S+|sk-(?:ssh|ecdsa)-\S+)"
+        r"\s+[A-Za-z0-9+/=]+(?:\s+.*)?$",
+        " ".join(key.split()),
+    ):
         raise AdminError("file does not look like an OpenSSH public key")
+    key = " ".join(key.split())
     account = pwd.getpwnam(username)
     ssh_dir = Path(account.pw_dir) / ".ssh"
     ssh_dir.mkdir(mode=0o700, exist_ok=True)
@@ -153,8 +159,13 @@ def cmd_user_add(args: argparse.Namespace) -> None:
     drop_to_service_user()
     conn = connect(args.database)
     try:
+        conn.execute("DELETE FROM blocked_users WHERE username = ?", (username,))
         conn.execute(
-            "INSERT OR IGNORE INTO users(username, display_name) VALUES (?, ?)",
+            """
+            INSERT INTO users(username, display_name, active)
+            VALUES (?, ?, 1)
+            ON CONFLICT(username) DO UPDATE SET active = 1
+            """,
             (username, username),
         )
     finally:
@@ -169,14 +180,17 @@ def cmd_user_list(args: argparse.Namespace) -> None:
     try:
         rows = conn.execute(
             """
-            SELECT username, role, theme, joined_at, last_seen_at
-              FROM users ORDER BY username
+            SELECT username, role, theme, active, joined_at, last_seen_at
+              FROM users
+             WHERE username != 'deleted_user'
+             ORDER BY username
             """
         )
-        print(f"{'USER':20} {'ROLE':10} {'THEME':12} {'JOINED':19} LAST SEEN")
+        print(f"{'USER':20} {'ROLE':10} {'STATE':9} {'THEME':12} {'JOINED':19} LAST SEEN")
         for row in rows:
             print(
-                f"{row['username']:20} {row['role']:10} {row['theme']:12} "
+                f"{row['username']:20} {row['role']:10} "
+                f"{'active' if row['active'] else 'suspended':9} {row['theme']:12} "
                 f"{row['joined_at'][:19]:19} {row['last_seen_at'][:19]}"
             )
     finally:
@@ -205,7 +219,8 @@ def cmd_stats(args: argparse.Namespace) -> None:
     try:
         row = conn.execute(
             """
-            SELECT (SELECT COUNT(*) FROM users) AS users,
+            SELECT (SELECT COUNT(*) FROM users
+                     WHERE active = 1 AND username != 'deleted_user') AS users,
                    (SELECT COUNT(*) FROM topics) AS topics,
                    (SELECT COUNT(*) FROM posts) AS posts,
                    (SELECT COUNT(*) FROM attachments) AS attachments,
@@ -221,6 +236,31 @@ def cmd_stats(args: argparse.Namespace) -> None:
         f"attachments={row['attachments']} attachment_bytes={row['bytes']} "
         f"private_messages={row['private_messages']} database={check}"
     )
+
+
+def cmd_os_user_delete(args: argparse.Namespace) -> None:
+    require_root()
+    username = validate_username(args.username)
+    sudo_user = os.environ.get("SUDO_USER", "")
+    if username in {"root", "neonbbs-svc", sudo_user}:
+        raise AdminError("refusing to delete the current or service OS account")
+    try:
+        account = pwd.getpwnam(username)
+    except KeyError as exc:
+        raise AdminError("OS account not found") from exc
+    conn = connect(args.database)
+    try:
+        blocked = conn.execute(
+            "SELECT 1 FROM blocked_users WHERE username = ?", (username,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if not blocked:
+        raise AdminError(
+            "block the BBS user through the admin menu before deleting the OS account"
+        )
+    run(["userdel", username])
+    print(f"deleted OS account {username}; preserved home directory {account.pw_dir}")
 
 
 def cmd_health(args: argparse.Namespace) -> None:
@@ -286,6 +326,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     user_list = sub.add_parser("user-list", help="list board members")
     user_list.set_defaults(func=cmd_user_list)
+
+    os_delete = sub.add_parser(
+        "os-user-delete",
+        help="delete an already-blocked OS account while preserving its home",
+    )
+    os_delete.add_argument("username")
+    os_delete.set_defaults(func=cmd_os_user_delete)
 
     role = sub.add_parser("role", help="set member role")
     role.add_argument("username")
