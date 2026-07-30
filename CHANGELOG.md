@@ -2,6 +2,21 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.1.1 — 2026-07-30
+
+### Fixed
+
+- Force a clean full-screen repaint after the outermost editor, prompt, or
+  selection box closes, preventing modal fragments and truncated forum text.
+- Reuse stable modal windows while typing or moving through choices instead of
+  recreating them for every keypress.
+- Paint the complete editor frame before accepting the first character,
+  eliminating the initial screen jump.
+- Avoid Python Textbox insert mode's full-buffer blank shift so a keystroke
+  updates only the edited line.
+- Remove white from the Red Alert palette and use muted red, rose, and amber
+  roles on 256-color terminals, with a red/magenta fallback on basic terminals.
+
 ## 1.1.0 — 2026-07-30
 
 ### Added

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,11 @@ THEMES: dict[str, dict[str, Any]] = {
     "red": {
         "name": "Red Alert",
         "primary": curses.COLOR_RED,
-        "accent": curses.COLOR_YELLOW,
+        "accent": curses.COLOR_MAGENTA,
+        "neutral": curses.COLOR_RED,
+        "primary_256": 167,
+        "accent_256": 173,
+        "neutral_256": 131,
         "tag": "RED",
     },
 }
@@ -103,6 +108,13 @@ def human_size(size: int) -> str:
     return f"{size}B"
 
 
+def theme_color(theme: dict[str, Any], role: str, color_count: int) -> int:
+    fallback = theme.get(role, theme["primary"])
+    if color_count >= 256:
+        return int(theme.get(f"{role}_256", fallback))
+    return int(fallback)
+
+
 def normalize_public_key(value: str) -> str:
     return " ".join(value.split())
 
@@ -134,6 +146,22 @@ def wrap_body(value: str, width: int) -> list[str]:
             or [""]
         )
     return lines
+
+
+def modal_window(function: Any) -> Any:
+    """Defer the full stdscr repaint until the outermost modal has closed."""
+
+    @wraps(function)
+    def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        self._modal_depth += 1
+        try:
+            return function(self, *args, **kwargs)
+        finally:
+            self._modal_depth = max(0, self._modal_depth - 1)
+            if self._modal_depth == 0:
+                self.force_full_redraw = True
+
+    return wrapped
 
 
 def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
@@ -223,6 +251,8 @@ class App:
         self.message = ""
         self.message_error = False
         self.running = True
+        self._modal_depth = 0
+        self.force_full_redraw = False
         self.previous_view = "home"
         self.topic_return: tuple[str, dict[str, Any], int] | None = None
         self.admin_return: tuple[str, dict[str, Any], int] | None = None
@@ -254,11 +284,15 @@ class App:
     def apply_theme(self) -> None:
         theme = THEMES.get(self.theme, THEMES["neon"])
         bg = -1
+        color_count = getattr(curses, "COLORS", 0)
+        primary = theme_color(theme, "primary", color_count)
+        accent = theme_color(theme, "accent", color_count)
+        neutral = theme_color(theme, "neutral", color_count)
         try:
-            curses.init_pair(1, theme["primary"], bg)
-            curses.init_pair(2, theme["accent"], bg)
-            curses.init_pair(3, curses.COLOR_BLACK, theme["primary"])
-            curses.init_pair(4, curses.COLOR_WHITE, bg)
+            curses.init_pair(1, primary, bg)
+            curses.init_pair(2, accent, bg)
+            curses.init_pair(3, curses.COLOR_BLACK, primary)
+            curses.init_pair(4, neutral, bg)
             curses.init_pair(5, curses.COLOR_RED, bg)
         except curses.error:
             pass
@@ -278,6 +312,10 @@ class App:
     @property
     def selected_attr(self) -> int:
         return curses.color_pair(3) | curses.A_BOLD
+
+    @property
+    def neutral(self) -> int:
+        return curses.color_pair(4)
 
     def add(self, y: int, x: int, text: Any, attr: int = 0, width: int | None = None) -> None:
         height, screen_width = self.screen.getmaxyx()
@@ -349,7 +387,12 @@ class App:
             self.set_message(str(exc), True)
 
     def draw(self) -> None:
-        self.screen.erase()
+        if self.force_full_redraw:
+            self.screen.clear()
+            self.screen.clearok(True)
+            self.force_full_redraw = False
+        else:
+            self.screen.erase()
         height, width = self.screen.getmaxyx()
         if height < 14 or width < 48:
             self.border("CataclysmBBS")
@@ -437,7 +480,7 @@ class App:
         height, width = self.screen.getmaxyx()
         forum = self.data.get("forum", {})
         self.border(f"{forum.get('icon', '◆')} {forum.get('name', 'FORUM').upper()}")
-        self.add(2, 3, clipped(forum.get("description", ""), width - 6), self.primary)
+        self.add(2, 3, clipped(forum.get("description", ""), width - 6), self.neutral)
         self.hline(4, 2, width - 4, "─", self.primary)
         self.add(4, 4, " TOPIC FEED ", self.accent)
         topics = self.data.get("topics", [])
@@ -486,7 +529,7 @@ class App:
             )
             lines.append((header.ljust(card_width), head_attr))
             for body_line in wrap_body(post["body"], card_width - 4):
-                lines.append((f"   {body_line}", self.primary))
+                lines.append((f"   {body_line}", self.neutral))
             for attachment in post.get("attachments", []):
                 tag = {"image": "IMG", "video": "VID", "file": "FILE"}[attachment["media_kind"]]
                 lines.append(
@@ -678,7 +721,7 @@ class App:
         self.hline(5, 2, width - 4, "─", self.primary)
         lines = wrap_body(message.get("body", ""), width - 8)
         for index, line in enumerate(lines[: max(1, height - 9)]):
-            self.add(7 + index, 4, line, self.primary)
+            self.add(7 + index, 4, line, self.neutral)
         self.status("[R]eply  [N]ew message  [B]ack to mailbox")
 
     def draw_admin(self) -> None:
@@ -778,7 +821,7 @@ class App:
             self.add(y, 3, f"{label:10}", self.accent)
             wrapped = textwrap.wrap(explanation, max(15, width - 18)) or [""]
             for offset, line in enumerate(wrapped):
-                self.add(y + offset, 15, line, self.primary)
+                self.add(y + offset, 15, line, self.neutral)
             y += max(1, len(wrapped)) + 1
             if y >= height - 3:
                 break
@@ -964,6 +1007,7 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
+    @modal_window
     def prompt_line(
         self,
         title: str,
@@ -1006,6 +1050,7 @@ class App:
             elif isinstance(key, str) and key.isprintable() and len(value) < max_length:
                 value += key
 
+    @modal_window
     def paste_box(
         self,
         title: str,
@@ -1017,11 +1062,12 @@ class App:
         box_width = max(44, width - 6)
         y, x = (height - box_height) // 2, (width - box_width) // 2
         value = ""
+        win = curses.newwin(box_height, box_width, y, x)
+        win.keypad(True)
         curses.curs_set(1)
         try:
             while True:
-                win = curses.newwin(box_height, box_width, y, x)
-                win.keypad(True)
+                win.erase()
                 win.attron(self.primary)
                 win.box()
                 win.attroff(self.primary)
@@ -1072,6 +1118,7 @@ class App:
         finally:
             curses.curs_set(0)
 
+    @modal_window
     def editor(
         self,
         title: str,
@@ -1096,6 +1143,7 @@ class App:
         edit = win.derwin(box_height - 4, box_width - 4, 2, 2)
         edit.attrset(self.primary)
         edit.erase()
+        edit.move(0, 0)
         requested_action = "continue"
 
         def validator(key: int) -> int:
@@ -1109,7 +1157,18 @@ class App:
 
         curses.curs_set(1)
         try:
-            box = curses.textpad.Textbox(edit, insert_mode=True)
+            win.noutrefresh()
+            edit.noutrefresh()
+            curses.doupdate()
+            # Parent/derived windows share storage. Mark both clean after the
+            # initial paint so the first typed character updates only its line.
+            win.untouchwin()
+            edit.untouchwin()
+            # Textbox insert mode shifts every trailing blank cell on the
+            # first printable character, causing a visible whole-box repaint.
+            # Overwrite mode behaves like normal append-at-cursor composition
+            # without that terminal jump.
+            box = curses.textpad.Textbox(edit, insert_mode=False)
             while True:
                 requested_action = "continue"
                 box.edit(validator)
@@ -1187,6 +1246,7 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
+    @modal_window
     def choose_from(self, title: str, choices: list[str]) -> int | None:
         if not choices:
             return None
@@ -1196,9 +1256,10 @@ class App:
         y, x = (height - box_height) // 2, (width - box_width) // 2
         selected = 0
         start = 0
+        win = curses.newwin(box_height, box_width, y, x)
+        win.keypad(True)
         while True:
-            win = curses.newwin(box_height, box_width, y, x)
-            win.keypad(True)
+            win.erase()
             win.attron(self.primary)
             win.box()
             win.attroff(self.primary)
@@ -1228,6 +1289,7 @@ class App:
             elif key in (curses.KEY_UP, "k", "K"):
                 selected = max(0, selected - 1)
 
+    @modal_window
     def choose_multiple(
         self,
         title: str,
@@ -1242,9 +1304,10 @@ class App:
         y, x = (height - box_height) // 2, (width - box_width) // 2
         cursor = 0
         selected = set(range(len(choices))) if selected_by_default else set()
+        win = curses.newwin(box_height, box_width, y, x)
+        win.keypad(True)
         while True:
-            win = curses.newwin(box_height, box_width, y, x)
-            win.keypad(True)
+            win.erase()
             win.attron(self.primary)
             win.box()
             win.attroff(self.primary)
@@ -1290,8 +1353,16 @@ class App:
             "ice": "I",
             "red": "R",
         }
+        menu_names = {
+            "neon": "Neon Terminal",
+            "amber": "Amber Phosphor",
+            "cyan": "Cyan — Electric Cyan",
+            "synthwave": "Synthwave",
+            "ice": "Ice Blue",
+            "red": "Red Alert",
+        }
         choices = [
-            f"[{shortcuts[key]}]{THEMES[key]['name'][1:]}"
+            f"[{shortcuts[key]}]{menu_names[key][1:]}"
             f"{'  [ACTIVE]' if key == self.theme else ''}"
             for key in keys
         ]
@@ -1310,8 +1381,14 @@ class App:
     def choose_image_mode(self) -> None:
         keys = list(IMAGE_DISPLAY_MODES)
         active = self.home.get("profile", {}).get("image_mode", "text")
+        menu_names = {
+            "text": "No inline graphics",
+            "kitty": "Kitty graphics",
+            "iterm2": "ITerm2 images",
+            "sixel": "Sixel graphics",
+        }
         choices = [
-            f"[{IMAGE_MODE_KEYS[key]}]{IMAGE_DISPLAY_MODES[key][0][1:]} — "
+            f"[{IMAGE_MODE_KEYS[key]}]{menu_names[key][1:]} — "
             f"{IMAGE_DISPLAY_MODES[key][1]}"
             f"{'  [ACTIVE]' if key == active else ''}"
             for key in keys
@@ -1553,6 +1630,7 @@ class App:
         win.addnstr(2, 3, "█" * filled + "░" * (bar_width - filled), bar_width, self.primary)
         win.addnstr(3, 3, f"{percent:>3}%  {human_size(done)} / {human_size(total)}", box_width - 6, self.primary)
         win.refresh()
+        self.force_full_redraw = True
 
     def open_transfers(self) -> None:
         if self.view != "files":

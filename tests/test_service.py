@@ -10,7 +10,14 @@ from pathlib import Path
 from neonbbs.client import BBSClient
 from neonbbs.core import BBSCore
 from neonbbs.service import NeonServer, RequestHandler
-from neonbbs.ui import App, build_home_snapshot, normalize_public_key, valid_public_key
+from neonbbs.ui import (
+    App,
+    build_home_snapshot,
+    modal_window,
+    normalize_public_key,
+    theme_color,
+    valid_public_key,
+)
 
 
 class ServiceTests(unittest.TestCase):
@@ -70,6 +77,43 @@ class UtilityTests(unittest.TestCase):
             self.assertIn(b"\x1b]1337;File=", iterm.getvalue())
             self.assertIn(b";inline=1;width=60;height=20;", iterm.getvalue())
             self.assertTrue(iterm.getvalue().endswith(b"\x07"))
+
+    def test_nested_modals_schedule_one_full_redraw_at_outer_close(self) -> None:
+        class ModalHarness:
+            def __init__(self) -> None:
+                self._modal_depth = 0
+                self.force_full_redraw = False
+
+            @modal_window
+            def inner(self) -> None:
+                self.assert_state(2, False)
+
+            @modal_window
+            def outer(self) -> None:
+                self.assert_state(1, False)
+                self.inner()
+                self.assert_state(1, False)
+
+            def assert_state(self, depth: int, redraw: bool) -> None:
+                self.state = (self._modal_depth, self.force_full_redraw)
+                if self.state != (depth, redraw):
+                    raise AssertionError(self.state)
+
+        harness = ModalHarness()
+        harness.outer()
+        self.assertEqual(harness._modal_depth, 0)
+        self.assertTrue(harness.force_full_redraw)
+
+    def test_red_theme_uses_no_white_and_has_subdued_256_color_roles(self) -> None:
+        from neonbbs.ui import THEMES
+
+        red = THEMES["red"]
+        self.assertNotEqual(theme_color(red, "primary", 8), __import__("curses").COLOR_WHITE)
+        self.assertNotEqual(theme_color(red, "accent", 8), __import__("curses").COLOR_WHITE)
+        self.assertNotEqual(theme_color(red, "neutral", 8), __import__("curses").COLOR_WHITE)
+        self.assertEqual(theme_color(red, "primary", 256), 167)
+        self.assertEqual(theme_color(red, "accent", 256), 173)
+        self.assertEqual(theme_color(red, "neutral", 256), 131)
 
 
 if __name__ == "__main__":
