@@ -1628,8 +1628,30 @@ class App:
         try:
             if self.view == "topic":
                 if self.topic_return is not None:
-                    self.view, self.data, self.selected = self.topic_return
+                    return_view, return_data, return_selected = self.topic_return
                     self.topic_return = None
+                    if return_view == "forum":
+                        topic_id = int(self.data["topic"]["id"])
+                        forum_id = int(self.data["topic"]["forum_id"])
+                        self.data = self.client.call("forum", forum_id=forum_id)
+                        self.view = "forum"
+                        self.selected = next(
+                            (
+                                index
+                                for index, topic in enumerate(
+                                    self.data.get("topics", [])
+                                )
+                                if int(topic["id"]) == topic_id
+                            ),
+                            min(
+                                return_selected,
+                                max(0, len(self.data.get("topics", [])) - 1),
+                            ),
+                        )
+                    else:
+                        self.view = return_view
+                        self.data = return_data
+                        self.selected = return_selected
                 else:
                     self.open_forum(self.data["topic"]["forum_id"])
             elif self.view == "forum":

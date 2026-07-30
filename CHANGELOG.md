@@ -26,6 +26,11 @@ All notable changes to CataclysmBBS are recorded here.
 - Admin navigation and management screens are visible only to accounts whose
   BBS role is exactly `admin`.
 
+### Fixed
+
+- Backing out of a newly saved topic now reloads the forum listing and
+  reselects that topic, so it appears immediately with current activity counts.
+
 ## 1.2.0 — 2026-07-30
 
 ### Added

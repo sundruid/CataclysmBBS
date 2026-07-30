@@ -65,6 +65,35 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
+    def test_back_from_topic_refreshes_forum_and_reselects_topic(self) -> None:
+        class Client:
+            def call(self, operation: str, **args: int) -> dict[str, object]:
+                if operation != "forum" or args != {"forum_id": 7}:
+                    raise AssertionError((operation, args))
+                return {
+                    "forum": {"id": 7},
+                    "topics": [
+                        {"id": 99, "title": "Freshly saved"},
+                        {"id": 12, "title": "Older"},
+                    ],
+                }
+
+        app = App.__new__(App)
+        app.client = Client()
+        app.view = "topic"
+        app.data = {"topic": {"id": 99, "forum_id": 7}}
+        app.selected = 0
+        app.topic_return = (
+            "forum",
+            {"forum": {"id": 7}, "topics": [{"id": 12, "title": "Stale"}]},
+            0,
+        )
+        App.go_back(app)
+        self.assertEqual(app.view, "forum")
+        self.assertEqual(app.data["topics"][0]["title"], "Freshly saved")
+        self.assertEqual(app.selected, 0)
+        self.assertIsNone(app.topic_return)
+
     def test_custom_banner_keeps_small_cataclysm_branding(self) -> None:
         banner = render_board_banner("Radio Ranch", 100)
         self.assertEqual(len(banner), 6)
