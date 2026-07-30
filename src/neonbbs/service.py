@@ -35,6 +35,13 @@ SAFE_CONTEXT_KEYS = {
     "box",
     "theme",
     "image_mode",
+    "channel",
+    "kind",
+    "history_length",
+    "timestamps",
+    "show_members",
+    "mention_bell",
+    "audit_action",
     "filename",
     "size",
     "mime_type",
@@ -126,7 +133,13 @@ class RequestHandler(socketserver.StreamRequestHandler):
                 # Chunk requests are intentionally debug-only to avoid flooding
                 # the journal during large media transfers. Begin/finish events
                 # retain the user, file, post, duration, and result.
-                if op not in {"upload_chunk", "download_chunk"}:
+                if op not in {"upload_chunk", "download_chunk"} and (
+                    op != "irc_state"
+                    or (
+                        isinstance(args, dict)
+                        and args.get("audit_action") in {"enter", "list", "refresh"}
+                    )
+                ):
                     audit(
                         request_id=request_id,
                         username=username,

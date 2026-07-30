@@ -2,6 +2,32 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.2.0 — 2026-07-30
+
+### Added
+
+- `[I]RC` persistent navigation and a responsive, built-in IRC-style chat
+  screen restricted to OS-authenticated BBS users.
+- Seeded `#lobby`, `#tech`, and `#after-dark` channels; named channel creation;
+  online nick list; timestamps; `/me`; `/join`; `/clear`; `/help`; `/quit`;
+  and `/list` channel listing.
+- `[S]ettings` for 25–500 auto-loaded history lines (500 by default),
+  timestamps, nick-list visibility, and audible `@mention` alerts.
+- Per-user, seen-only rolling chat history: no lines accumulate while a user is
+  outside IRC, and the last personally seen lines auto-load on return.
+- Readable word-boundary wrapping with hanging indentation beneath the original
+  timestamp and nickname.
+- User-attributed audit events for IRC entry, channel listing, manual refresh,
+  join, send, settings, and leave without logging chat text.
+
+### Security
+
+- Chat remains behind the Unix peer-authenticated local service; no Internet
+  IRC listener, public gateway, guest nickname, or client-supplied identity is
+  exposed.
+- High-frequency presence heartbeats are excluded from normal logs and expire
+  quickly after interrupted sessions.
+
 ## 1.1.1 — 2026-07-30
 
 ### Fixed

@@ -33,8 +33,11 @@ tokens, or uploaded media in a report.
 - Uploads are bounded, chunked, renamed, stored outside user-controlled paths,
   and verified with SHA-256.
 - Private messages can be retrieved only by their sender or recipient.
+- Built-in IRC-style chat has no public network listener or guest access.
+  Personal history contains at most 500 lines seen during fresh authenticated
+  presence and does not collect chat while the user is absent.
 - Service logs record usernames and operation context but intentionally omit
-  post bodies, private-message bodies, file contents, tokens, and keys.
+  post bodies, private-message/chat bodies, file contents, tokens, and keys.
 - Transfer paths must be absolute, resolve under the authenticated OS user's
   home, and cannot select symlinks; batches are capped at 50 files.
 - Terminal image viewing is opt-in, limited to image attachments of at most

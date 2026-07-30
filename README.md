@@ -4,7 +4,7 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.1.1 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.2.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 It includes:
@@ -12,6 +12,8 @@ It includes:
 - five seeded forums, topics, threaded replies, search, and unread counts;
 - private inbox/sent messaging with replies and per-user unread counts;
 - a member directory with roles and posting activity;
+- private, BBS-native IRC-style chat with channels, a nick list, commands,
+  per-user settings, and seen-only history;
 - image, video, and general-file attachments up to an administrator-set limit;
 - multi-file upload/download selection, full server paths, wildcards, and
   aggregate progress indicators;
@@ -40,17 +42,40 @@ Inside the board:
 - `↑/↓` or `j/k` selects an item.
 - `Enter` opens a forum or topic.
 - The persistent footer uses classic first-letter navigation:
-  `[M]ain [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
+  `[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
   Administrators also see `[O]perator`.
 - `n` creates a topic, `r` replies, and `a` attaches a file.
 - `x` opens the Transfer Center; `Space` selects multiple files and `g` selects
   attachment names using a wildcard.
-- `v` views an image using the saved display mode; `i` changes the display
-  mode from the Transfer Center.
+- `v` views an image using the saved display mode; `a` opens image Appearance
+  settings from the Transfer Center.
 
 When composing a forum topic or reply, press `Esc`, then choose `[S]ave`,
 `[C]ontinue`, or `[D]iscard`. Private-message composition uses the same
 letter-driven menu but labels the action `[S]end`.
+
+## IRC-style chat
+
+Press `i` to enter the private, built-in chat service. This is an IRC-style BBS
+client, not a gateway to public Internet IRC networks. The screen uses familiar
+`#channel`, `<nick>`, action-line, scrollback, and online-nick conventions.
+
+Press `c` to type a chat line; `Enter` sends it and `Esc` returns to the letter
+menu. Commands are:
+
+- `/list` — list channels and current online counts;
+- `/join #channel` — join an existing channel or create a valid new one;
+- `/me action` — send a classic IRC action line;
+- `/clear` — clear the current session display;
+- `/settings`, `/help`, and `/quit`.
+
+The `[S]ettings` screen controls the number of history lines to auto-load
+(25–500, default 500), timestamps, the nick list, and audible `@mention`
+alerts. History is personal and seen-only: CataclysmBBS retains a rolling
+maximum of 500 lines that the user was present to see. It does not accumulate
+offline chat. Returning to IRC automatically loads that personal seen history.
+Long lines wrap at word boundaries with hanging indentation under the original
+timestamp and nickname.
 
 Upload a file from another computer:
 
@@ -139,9 +164,11 @@ sudo journalctl -u cataclysmbbs.service | grep '"user":"alice"'
 sudo bb-admin health
 ```
 
-Large file-transfer chunks are omitted at normal log level; their begin and
-finish events record the user, post, filename, size, media type, and result.
-Unexpected exceptions include a server-side traceback in the journal.
+Large file-transfer chunks and routine IRC heartbeat polls are omitted at
+normal log level. Transfer begin/finish and IRC enter, list, manual refresh,
+join, send, settings, and leave actions remain attributable to the OS user.
+Chat bodies are not logged. Unexpected exceptions include a server-side
+traceback in the journal.
 
 ## Files and services
 

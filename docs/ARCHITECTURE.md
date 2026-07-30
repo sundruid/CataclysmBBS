@@ -27,14 +27,14 @@ they never join the data-owner group.
 ## Components
 
 - `neonbbs.ui`: responsive curses screens, letter-driven composers, themes,
-  directory, mailbox, operator console, batch transfers, and optional terminal
-  image protocols.
+  directory, mailbox, IRC-style chat, operator console, batch transfers, and
+  optional terminal image protocols.
 - `neonbbs.client`: Unix-socket protocol, chunked upload/download, and checksum
   verification.
 - `neonbbs.service`: OS peer authentication, request dispatch, structured audit
   logging, and error isolation.
 - `neonbbs.core`: authorization, validation, rate limiting, forum/message
-  behavior, and attachment storage.
+  behavior, chat presence/history, and attachment storage.
 - `neonbbs.db`: SQLite schema, migrations, indexes, and default forums.
 - `neonbbs.admin`: installation bootstrap, OS-user enrollment, roles, health,
   statistics, and backups.
@@ -52,6 +52,9 @@ attachment directories are `0700`, owned by
 Roles are `member`, `moderator`, and `admin`. A member can attach only to their
 own post. Private messages are visible only to their sender and recipient.
 Suspended or blocked accounts are refused before request dispatch.
+
+IRC-style chat is internal to authenticated BBS accounts. There is no public
+IRC listener, network gateway, guest nickname, or user-supplied identity.
 
 ## Transfers
 
@@ -76,18 +79,28 @@ removes the temporary file.
 ## Data model
 
 The primary entities are users, blocked users, forums, topics, posts, topic
-reads, attachments, and private messages. Per-user theme and image display mode
-are stored on the user row. Foreign keys and targeted indexes preserve
-relationships and keep topic/mail screens responsive. SQLite uses WAL mode and
-a busy timeout for concurrent terminal sessions.
+reads, attachments, private messages, IRC channels/messages/presence, and
+per-user IRC history. Per-user theme, image display mode, current chat channel,
+and chat presentation settings are stored on the user row. Foreign keys and
+targeted indexes preserve relationships and keep topic/mail/chat screens
+responsive. SQLite uses WAL mode and a busy timeout for concurrent terminal
+sessions.
+
+An IRC line is written once to its channel, then linked only into the rolling
+histories of users with fresh presence in that channel. Each personal history
+is capped at 500 logical lines. Leaving removes presence immediately; a short
+heartbeat expiry handles interrupted clients. Re-entry loads only that user's
+previously seen lines, so chat sent while the user was absent is not presented
+as offline history.
 
 ## Logging
 
 Each non-chunk request emits a JSON audit event to the system journal containing
 a request ID, authenticated username, operation, safe object identifiers,
 outcome, duration, and error. Unexpected failures include a traceback.
-Message/post bodies, media bytes, authentication material, and upload tokens are
-excluded.
+Message/post/chat bodies, media bytes, authentication material, and upload
+tokens are excluded. Routine chat heartbeat polling is suppressed; explicit
+enter/list/refresh plus join/send/settings/leave operations remain auditable.
 
 ## Availability controls
 

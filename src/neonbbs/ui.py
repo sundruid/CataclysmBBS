@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -133,6 +134,16 @@ def short_time(value: str) -> str:
         return value[:16]
 
 
+def chat_time(value: str) -> str:
+    if not value:
+        return "--:--"
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.strftime("%H:%M")
+    except ValueError:
+        return value[11:16] if len(value) >= 16 else value[:5]
+
+
 def wrap_body(value: str, width: int) -> list[str]:
     lines: list[str] = []
     for paragraph in value.splitlines() or [""]:
@@ -146,6 +157,29 @@ def wrap_body(value: str, width: int) -> list[str]:
             or [""]
         )
     return lines
+
+
+def wrap_irc_line(
+    message: dict[str, Any], width: int, timestamps: bool = True
+) -> list[str]:
+    author = str(message.get("author", "?"))
+    clock = f"[{chat_time(str(message.get('created_at', '')))}] " if timestamps else ""
+    if message.get("kind") == "action":
+        label = f"* {clipped(author, 18)} "
+    else:
+        label = f"<{clipped(author, 18)}> "
+    prefix = clock + label
+    body = " ".join(str(message.get("body", "")).splitlines())
+    return textwrap.wrap(
+        body,
+        width=max(12, width),
+        initial_indent=prefix,
+        subsequent_indent=" " * len(prefix),
+        replace_whitespace=True,
+        drop_whitespace=True,
+        break_long_words=True,
+        break_on_hyphens=False,
+    ) or [prefix.rstrip()]
 
 
 def modal_window(function: Any) -> Any:
@@ -231,7 +265,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
         height - 2,
         2,
         clipped(
-            " [M]ain [P]rivate [U]sers [X]fers [S]earch "
+            " [M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
             f"[T]heme [H]elp{admin_item} [Q]uit ",
             width - 4,
         ),
@@ -259,26 +293,41 @@ class App:
         self.transfer_return: tuple[str, dict[str, Any], int] | None = None
         self.transfer_post_id: int | None = None
         self.transfer_selected: set[int] = set()
+        self.irc_return: tuple[str, dict[str, Any], int] | None = None
+        self.irc_data: dict[str, Any] = {}
+        self.irc_messages: list[dict[str, Any]] = []
+        self.irc_input = ""
+        self.irc_input_mode = False
+        self.irc_scroll = 0
+        self.irc_last_poll = 0.0
         self.uploads_dir = Path.home() / "bbs-files" / "uploads"
         self.downloads_dir = Path.home() / "bbs-files" / "downloads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.downloads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def start(self) -> None:
-        curses.curs_set(0)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
         curses.noecho()
         curses.cbreak()
         self.screen.keypad(True)
-        self.screen.timeout(-1)
         try:
             curses.use_default_colors()
         except curses.error:
             pass
         self.refresh_home()
         while self.running:
+            if self.view == "irc":
+                self.refresh_irc()
             self.apply_theme()
             self.draw()
-            key = self.screen.get_wch()
+            self.screen.timeout(500 if self.view == "irc" else -1)
+            try:
+                key = self.screen.get_wch()
+            except curses.error:
+                continue
             self.handle_key(key)
 
     def apply_theme(self) -> None:
@@ -353,14 +402,14 @@ class App:
         is_admin = self.home.get("profile", {}).get("role") == "admin"
         if width >= 100:
             standard = (
-                "[M]ain [P]rivate [U]sers [X]fers [S]earch "
+                "[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
                 "[T]heme [H]elp"
                 + (" [O]perator" if is_admin else "")
                 + " [Q]uit"
             )
         else:
             standard = (
-                "M Main P Mail U Users X Files S Find T Theme H Help"
+                "M Main I IRC P Mail U Users X Files S Find T Theme H Help"
                 + (" O Admin" if is_admin else "")
                 + " Q Quit"
             )
@@ -412,6 +461,7 @@ class App:
             "directory": self.draw_directory,
             "messages": self.draw_messages,
             "message": self.draw_message,
+            "irc": self.draw_irc,
             "admin": self.draw_admin,
             "admin_users": self.draw_admin_users,
         }.get(self.view, self.draw_home)()
@@ -641,7 +691,7 @@ class App:
             )
         self.status(
             "[Space] Select  [G]lob  [U]pload  [D]ownload  "
-            "[V]iew  [I]mage mode  [R]efresh  [B]ack"
+            "[V]iew  [A]ppearance  [R]efresh  [B]ack"
         )
 
     def draw_directory(self) -> None:
@@ -796,6 +846,405 @@ class App:
             self.add(5 + row, 2, line.ljust(width - 4), attr, width - 4)
         self.status("[↑↓] Select  [N]ew user  [E]dit  [D]elete  [B]ack")
 
+    def draw_irc(self) -> None:
+        height, width = self.screen.getmaxyx()
+        channel = self.irc_data.get("channel", "lobby")
+        settings = self.irc_data.get("settings", {})
+        members = self.irc_data.get("members", [])
+        show_members = bool(settings.get("show_members", True)) and width >= 84
+        member_width = min(26, max(20, width // 4)) if show_members else 0
+        transcript_right = width - member_width - 2 if show_members else width - 2
+        transcript_width = max(18, transcript_right - 5)
+        self.border(f"IRC // #{channel}")
+        self.add(
+            2,
+            3,
+            clipped(self.irc_data.get("topic", f"#{channel}"), transcript_width),
+            self.accent,
+        )
+        self.hline(3, 2, transcript_right - 2, "─", self.primary)
+        self.add(3, 4, f" #{channel}  //  {len(members)} ONLINE ", self.accent)
+
+        transcript: list[tuple[str, int]] = []
+        timestamps = bool(settings.get("timestamps", True))
+        current_user = self.home.get("profile", {}).get("username", "")
+        for message in self.irc_messages:
+            author = str(message.get("author", "?"))
+            if message.get("kind") == "action":
+                attr = self.accent
+            else:
+                attr = self.bright if author == current_user else self.neutral
+            wrapped = wrap_irc_line(message, transcript_width, timestamps)
+            transcript.extend((line, attr) for line in wrapped)
+
+        input_y = height - 4
+        content_top = 4
+        content_bottom = input_y - 1 if self.irc_input_mode else input_y
+        visible_rows = max(1, content_bottom - content_top + 1)
+        max_scroll = max(0, len(transcript) - visible_rows)
+        self.irc_scroll = min(max(0, self.irc_scroll), max_scroll)
+        end = len(transcript) - self.irc_scroll
+        start = max(0, end - visible_rows)
+        for row, (line, attr) in enumerate(transcript[start:end]):
+            self.add(content_top + row, 3, clipped(line, transcript_width), attr, transcript_width)
+        if not transcript:
+            self.add(content_top + 1, 4, "NO SAVED CHAT LINES YET. PRESS C TO START TALKING.", self.neutral)
+        if self.irc_scroll:
+            self.add(
+                content_top,
+                max(3, transcript_right - 19),
+                f" ↑ {self.irc_scroll} OLDER LINES ",
+                self.selected_attr,
+            )
+
+        if show_members:
+            divider_x = transcript_right
+            for y in range(1, height - 3):
+                self.add(y, divider_x, "│", self.primary)
+            self.add(2, divider_x + 2, "NICKS", self.accent)
+            for row, member in enumerate(members[: max(0, height - 7)]):
+                role = member.get("role", "member")
+                marker = "@" if role == "admin" else ("+" if role == "moderator" else " ")
+                nick = clipped(member.get("username", "?"), member_width - 5)
+                attr = self.bright if member.get("username") == current_user else self.primary
+                self.add(4 + row, divider_x + 2, f"{marker}{nick}", attr, member_width - 3)
+
+        if self.irc_input_mode:
+            self.add(input_y, 2, " " * (width - 4), self.primary)
+            prompt = f"@{current_user}> "
+            available = max(1, width - 5 - len(prompt))
+            shown = self.irc_input[-available:]
+            self.add(input_y, 3, prompt, self.accent)
+            self.add(input_y, 3 + len(prompt), shown, self.primary, available)
+            try:
+                curses.curs_set(1)
+                self.screen.move(input_y, min(width - 2, 3 + len(prompt) + len(shown)))
+            except curses.error:
+                pass
+            self.status("[Enter] Send line  [Esc] Letter menu  /list lists channels")
+        else:
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+            self.status(
+                "[C]hat  [J]oin  [L]ist  [S]ettings  [R]efresh  "
+                "[↑↓] Scroll  [B]ack  [M]ain"
+            )
+
+    def open_irc(self) -> None:
+        if self.view != "irc":
+            self.irc_return = (self.view, self.data, self.selected)
+        try:
+            self.irc_input = ""
+            self.irc_input_mode = False
+            self.irc_scroll = 0
+            self._load_irc_state(initial=True, audit_action="enter")
+            self.view = "irc"
+        except ClientError as exc:
+            self.irc_return = None
+            self.set_message(f"IRC UNAVAILABLE: {exc}", True)
+
+    def _load_irc_state(
+        self, *, initial: bool, audit_action: str | None = None
+    ) -> None:
+        after_id = 0 if initial else int(self.irc_data.get("after_id", 0))
+        request: dict[str, Any] = {"after_id": after_id}
+        if audit_action:
+            request["audit_action"] = audit_action
+        state = self.client.call("irc_state", **request)
+        incoming = state.get("messages", [])
+        previous_channel = self.irc_data.get("channel")
+        if initial or previous_channel != state.get("channel"):
+            self.irc_messages = list(incoming)
+        else:
+            known = {int(item.get("id", 0)) for item in self.irc_messages}
+            new_messages = [
+                item for item in incoming if int(item.get("id", 0)) not in known
+            ]
+            current_user = self.home.get("profile", {}).get("username", "")
+            if state.get("settings", {}).get("mention_bell"):
+                mention = f"@{current_user}".lower()
+                if any(
+                    item.get("author") != current_user
+                    and mention in str(item.get("body", "")).lower()
+                    for item in new_messages
+                ):
+                    try:
+                        curses.beep()
+                    except curses.error:
+                        pass
+            self.irc_messages.extend(new_messages)
+        history_lines = int(state.get("settings", {}).get("history_length", 500))
+        self.irc_messages = self.irc_messages[-history_lines:]
+        state["after_id"] = max(
+            [after_id] + [int(item.get("id", 0)) for item in incoming]
+        )
+        self.irc_data = state
+        self.irc_last_poll = time.monotonic()
+
+    def refresh_irc(
+        self, force: bool = False, audit_action: str | None = None
+    ) -> None:
+        if self.view != "irc":
+            return
+        if not force and time.monotonic() - self.irc_last_poll < 0.75:
+            return
+        try:
+            self._load_irc_state(initial=False, audit_action=audit_action)
+        except ClientError as exc:
+            self.irc_last_poll = time.monotonic()
+            self.set_message(f"IRC REFRESH FAILED: {exc}", True)
+
+    def return_from_irc(self) -> None:
+        try:
+            self.client.call("irc_leave")
+        except ClientError:
+            pass
+        self.irc_input = ""
+        self.irc_input_mode = False
+        self.irc_messages = []
+        self.irc_data = {}
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        if self.irc_return is not None:
+            self.view, self.data, self.selected = self.irc_return
+            self.irc_return = None
+        else:
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+
+    def handle_irc_key(self, key: Any) -> None:
+        if key == "\x03":
+            self.running = False
+            return
+        if self.irc_input_mode:
+            if key == "\x1b":
+                self.irc_input_mode = False
+                try:
+                    curses.curs_set(0)
+                except curses.error:
+                    pass
+            elif key in ("\n", "\r", curses.KEY_ENTER):
+                self._send_irc_input()
+            elif key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
+                self.irc_input = self.irc_input[:-1]
+            elif key == "\x15":
+                self.irc_input = ""
+            elif isinstance(key, str) and key.isprintable() and len(self.irc_input) < 500:
+                self.irc_input += key
+            return
+        if key in (curses.KEY_UP, curses.KEY_PPAGE, "k", "K"):
+            self.irc_scroll += 8 if key == curses.KEY_PPAGE else 1
+            return
+        if key in (curses.KEY_DOWN, curses.KEY_NPAGE, "j", "J"):
+            self.irc_scroll = max(
+                0, self.irc_scroll - (8 if key == curses.KEY_NPAGE else 1)
+            )
+            return
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "c":
+            self.irc_input_mode = True
+            self.irc_scroll = 0
+        elif pressed == "j":
+            self.irc_join_menu()
+        elif pressed == "l":
+            self.show_irc_channel_list()
+        elif pressed == "s":
+            self.irc_settings_menu()
+        elif pressed == "r":
+            self.refresh_irc(force=True, audit_action="refresh")
+            self.set_message("IRC REFRESHED")
+        elif pressed == "b":
+            self.return_from_irc()
+        elif pressed == "m":
+            self.irc_return = None
+            self.return_from_irc()
+        elif pressed == "q":
+            try:
+                self.client.call("irc_leave")
+            except ClientError:
+                pass
+            self.running = False
+
+    def _send_irc_input(self) -> None:
+        value = self.irc_input.strip()
+        if not value:
+            return
+        if value.startswith("/"):
+            command, _, argument = value.partition(" ")
+            command = command.lower()
+            if command == "/list":
+                self.irc_input = ""
+                self.irc_input_mode = False
+                self.show_irc_channel_list()
+                return
+            if command == "/join":
+                self.irc_input = ""
+                self.irc_input_mode = False
+                if argument.strip():
+                    self._join_irc_channel(argument)
+                else:
+                    self.irc_join_menu()
+                return
+            if command == "/settings":
+                self.irc_input = ""
+                self.irc_input_mode = False
+                self.irc_settings_menu()
+                return
+            if command == "/help":
+                self.irc_input = ""
+                self.irc_input_mode = False
+                self.show_irc_help()
+                return
+            if command == "/clear":
+                self.irc_data["after_id"] = max(
+                    [int(item.get("id", 0)) for item in self.irc_messages] or [0]
+                )
+                self.irc_messages = []
+                self.irc_input = ""
+                return
+            if command == "/quit":
+                self.return_from_irc()
+                return
+            if command == "/me":
+                if not argument.strip():
+                    self.set_message("USAGE: /me action", True)
+                    return
+                kind = "action"
+                body = argument.strip()
+            else:
+                self.set_message(f"UNKNOWN IRC COMMAND: {command}; TRY /help", True)
+                return
+        else:
+            kind = "message"
+            body = value
+        try:
+            self.client.call("irc_send", body=body, kind=kind)
+            self.irc_input = ""
+            self.irc_scroll = 0
+            self.refresh_irc(force=True)
+        except ClientError as exc:
+            self.set_message(f"IRC SEND FAILED: {exc}", True)
+
+    def _join_irc_channel(self, channel: str) -> None:
+        try:
+            result = self.client.call("irc_join", channel=channel)
+            self.irc_scroll = 0
+            self._load_irc_state(initial=True)
+            self.set_message(f"JOINED #{result['channel']}")
+        except ClientError as exc:
+            self.set_message(f"JOIN FAILED: {exc}", True)
+
+    def irc_join_menu(self) -> None:
+        self.refresh_irc(force=True)
+        channels = self.irc_data.get("channels", [])
+        choices = [
+            f"#{item['name']}  ({item.get('members', 0)} online)  "
+            f"{clipped(item.get('topic', ''), 64)}"
+            for item in channels
+        ]
+        choices.append("[N]ame another channel")
+        selection = self.choose_from("JOIN IRC CHANNEL", choices)
+        if selection is None:
+            return
+        if selection == len(channels):
+            channel = self.prompt_line(
+                "JOIN IRC CHANNEL",
+                "CHANNEL NAME (# optional):",
+                33,
+                accept_label="Join",
+            )
+            if channel:
+                self._join_irc_channel(channel)
+        else:
+            self._join_irc_channel(str(channels[selection]["name"]))
+
+    def show_irc_channel_list(self) -> None:
+        self.refresh_irc(force=True, audit_action="list")
+        channels = self.irc_data.get("channels", [])
+        choices = [
+            f"#{item['name']}  {item.get('members', 0):>2} online  "
+            f"— {clipped(item.get('topic', ''), 70)}"
+            for item in channels
+        ]
+        choices.append("[B]ack")
+        self.choose_from(f"IRC CHANNELS // {len(channels)} LISTED", choices)
+
+    def _save_irc_settings(self, settings: dict[str, Any]) -> bool:
+        try:
+            saved = self.client.call(
+                "irc_settings",
+                history_length=int(settings["history_length"]),
+                timestamps=bool(settings["timestamps"]),
+                show_members=bool(settings["show_members"]),
+                mention_bell=bool(settings["mention_bell"]),
+            )
+            self.irc_data["settings"] = saved
+            return True
+        except (ClientError, KeyError, TypeError, ValueError) as exc:
+            self.set_message(f"IRC SETTINGS FAILED: {exc}", True)
+            return False
+
+    def irc_settings_menu(self) -> None:
+        while True:
+            settings = dict(self.irc_data.get("settings", {}))
+            choices = [
+                f"[H]istory lines: {settings.get('history_length', 500)}",
+                f"[T]imestamps: {'ON' if settings.get('timestamps', True) else 'OFF'}",
+                f"[M]ember list: {'ON' if settings.get('show_members', True) else 'OFF'}",
+                f"[A]lert on @mention: {'ON' if settings.get('mention_bell', False) else 'OFF'}",
+                "[B]ack",
+            ]
+            selection = self.choose_from("IRC SETTINGS", choices)
+            if selection is None or selection == 4:
+                return
+            if selection == 0:
+                value = self.prompt_line(
+                    "IRC HISTORY",
+                    "SAVED LINES TO AUTO-LOAD (25-500):",
+                    3,
+                    initial=str(settings.get("history_length", 500)),
+                    accept_label="Save",
+                )
+                if value is None:
+                    continue
+                try:
+                    count = int(value)
+                except ValueError:
+                    self.set_message("HISTORY MUST BE A NUMBER OF LINES", True)
+                    continue
+                if not 25 <= count <= 500:
+                    self.set_message("HISTORY MUST BE 25-500 LINES", True)
+                    continue
+                settings["history_length"] = count
+                if self._save_irc_settings(settings):
+                    self._load_irc_state(initial=True)
+            else:
+                field = {1: "timestamps", 2: "show_members", 3: "mention_bell"}[selection]
+                settings[field] = not bool(settings.get(field))
+                self._save_irc_settings(settings)
+
+    def show_irc_help(self) -> None:
+        self.choose_from(
+            "IRC COMMANDS",
+            [
+                "/list              list available channels",
+                "/join #channel     join or create a channel",
+                "/me action         send an action line",
+                "/clear             clear this session's display",
+                "/settings          open per-user IRC settings",
+                "/help              show this command list",
+                "/quit              leave IRC",
+                "[B]ack",
+            ],
+        )
+
     def draw_help(self) -> None:
         height, width = self.screen.getmaxyx()
         self.border("OPERATOR MANUAL")
@@ -806,8 +1255,13 @@ class App:
             ("UPLOAD", "From your post press x, then u for an absolute path or wildcard."),
             ("DOWNLOAD", "In Xfer use Space or g to select files, then d to export them."),
             ("SFTP", "Move bytes from your computer in a second terminal with: sftp pi"),
-            ("MEDIA", "Press v on an image; i selects text, Kitty, iTerm2, or Sixel mode."),
+            ("MEDIA", "Press v on an image; a selects text, Kitty, iTerm2, or Sixel mode."),
             ("SEARCH", "Press / from the main, forum, or search screen."),
+            (
+                "IRC",
+                "Press i for live chat. Use c to type, /list for channels, "
+                "j to join, and s for settings.",
+            ),
             ("PRIVATE", "Press p for private mail; n composes; r replies."),
             ("USERS", "Press u for the member directory; Enter sends private mail."),
             ("THEMES", "Press t for Neon, Amber, Cyan, Synthwave, Ice, or Red."),
@@ -832,6 +1286,9 @@ class App:
         height, width = self.screen.getmaxyx()
         if key == curses.KEY_RESIZE:
             return
+        if self.view == "irc":
+            self.handle_irc_key(key)
+            return
         if (isinstance(key, str) and key.lower() == "q") or key == "\x03":
             self.running = False
             return
@@ -853,6 +1310,9 @@ class App:
             self.refresh_home()
             self.view = "home"
             self.selected = 0
+            return
+        if isinstance(key, str) and key.lower() == "i":
+            self.open_irc()
             return
         if isinstance(key, str) and key.lower() == "t":
             self.choose_theme()
@@ -1564,7 +2024,7 @@ class App:
             else:
                 output.write(
                     b"Text-only mode does not send terminal graphics.\r\n"
-                    b"Use D to download the attachment, or select I in Xfer to change mode.\r\n"
+                    b"Use D to download the attachment, or select A in Xfer to change mode.\r\n"
                 )
             output.write(b"\r\n\r\nPress Enter to return to CataclysmBBS...")
             output.flush()
@@ -1708,8 +2168,10 @@ class App:
             self.transfer_download_selected()
         elif pressed == "v" and attachments:
             self.view_attachment(attachments[self.selected])
-        elif pressed == "i":
+        elif pressed == "a":
             self.choose_image_mode()
+        elif pressed == "i":
+            self.open_irc()
         elif pressed == "r":
             self.open_transfers()
             self.set_message("TRANSFER LIST REFRESHED")
@@ -2000,6 +2462,8 @@ class App:
         elif pressed == "h":
             self.previous_view = "admin"
             self.view = "help"
+        elif pressed == "i":
+            self.open_irc()
 
     def handle_admin_users_key(self, key: Any) -> None:
         if key in (curses.KEY_DOWN, "j", "J"):
@@ -2039,6 +2503,8 @@ class App:
         elif pressed == "h":
             self.previous_view = "admin_users"
             self.view = "help"
+        elif pressed == "i":
+            self.open_irc()
 
     def open_admin_users(self) -> None:
         try:

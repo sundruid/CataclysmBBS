@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import pwd
+import socket
 import tempfile
 import threading
 import unittest
@@ -17,11 +18,14 @@ from neonbbs.ui import (
     normalize_public_key,
     theme_color,
     valid_public_key,
+    wrap_irc_line,
 )
 
 
 class ServiceTests(unittest.TestCase):
     def setUp(self) -> None:
+        if not hasattr(socket, "SO_PEERCRED"):
+            self.skipTest("SO_PEERCRED integration requires Linux")
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.socket = self.root / "bbs.sock"
@@ -49,6 +53,7 @@ class ServiceTests(unittest.TestCase):
         snapshot = build_home_snapshot(self.client.call("home"), 100, 30)
         self.assertIn("CataclysmBBS", snapshot)
         self.assertIn("[P]rivate", snapshot)
+        self.assertIn("[I]RC", snapshot)
         self.assertIn("General Transmission", snapshot)
 
 class UtilityTests(unittest.TestCase):
@@ -114,6 +119,26 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(theme_color(red, "primary", 256), 167)
         self.assertEqual(theme_color(red, "accent", 256), 173)
         self.assertEqual(theme_color(red, "neutral", 256), 131)
+
+    def test_irc_lines_wrap_with_readable_hanging_indent(self) -> None:
+        lines = wrap_irc_line(
+            {
+                "author": "alice",
+                "body": (
+                    "This is a deliberately long IRC line that should wrap "
+                    "cleanly without repeating the nickname."
+                ),
+                "kind": "message",
+                "created_at": "2026-07-30 14:30:00",
+            },
+            42,
+            True,
+        )
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(lines[0].startswith("[14:30] <alice> "))
+        indent = " " * len("[14:30] <alice> ")
+        self.assertTrue(all(line.startswith(indent) for line in lines[1:]))
+        self.assertTrue(all(len(line) <= 42 for line in lines))
 
 
 if __name__ == "__main__":
