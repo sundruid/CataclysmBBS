@@ -2,6 +2,15 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.3.2 — 2026-07-30
+
+### Refined
+
+- Removed the decorative rule from the small `CataclysmBBS` signature and
+  moved it to a crisp left-aligned position beneath the large wordmark.
+- Made the home forum matrix use constant-width Topics, Posts, and read-state
+  cells so every right-side column begins at the same terminal position.
+
 ## 1.3.1 — 2026-07-30
 
 ### Improved

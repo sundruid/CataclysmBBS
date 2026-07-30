@@ -14,6 +14,7 @@ from neonbbs.service import NeonServer, RequestHandler
 from neonbbs.ui import (
     App,
     build_home_snapshot,
+    forum_count_columns,
     modal_window,
     normalize_public_key,
     render_board_banner,
@@ -65,6 +66,18 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
+    def test_forum_count_columns_have_fixed_alignment(self) -> None:
+        rows = [
+            forum_count_columns({"topics": 3, "posts": 3, "unread": 0}),
+            forum_count_columns({"topics": 12, "posts": 104, "unread": 7}),
+            forum_count_columns({"topics": 0, "posts": 0, "unread": 0}),
+        ]
+        self.assertEqual({len(row) for row in rows}, {33})
+        for label in ("TOPICS", "POSTS"):
+            self.assertEqual(len({row.index(label) for row in rows}), 1)
+        self.assertEqual(rows[0].index("ALL READ"), rows[2].index("ALL READ"))
+        self.assertEqual(rows[1].index("7 NEW"), rows[0].index("ALL READ") + 3)
+
     def test_back_from_topic_refreshes_forum_and_reselects_topic(self) -> None:
         class Client:
             def call(self, operation: str, **args: int) -> dict[str, object]:
@@ -113,7 +126,8 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(max(len(line) for line in default), 68)
         self.assertTrue(default[0].startswith(" _____"))
         self.assertIn(r"\____/", "\n".join(default))
-        self.assertIn("CataclysmBBS // SECURE SSH NODE", default[-1])
+        self.assertEqual(default[-1], "CataclysmBBS // SECURE SSH NODE")
+        self.assertNotIn("─", default[-1])
         self.assertLessEqual(max(len(line) for line in default), 94)
 
         long_name = "A_Very-Long.BBS-Node-24"

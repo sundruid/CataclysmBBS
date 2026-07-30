@@ -230,12 +230,8 @@ def render_figlet_text(name: str, font_name: str) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def banner_branding(width: int) -> str:
-    label = " CataclysmBBS // SECURE SSH NODE "
-    if width < len(label) + 4:
-        return "CataclysmBBS".center(width)
-    remaining = width - len(label)
-    return "─" * (remaining // 2) + label + "─" * (remaining - remaining // 2)
+def banner_branding() -> str:
+    return "CataclysmBBS // SECURE SSH NODE"
 
 
 def compact_board_banner(name: str, max_width: int) -> tuple[str, ...]:
@@ -265,7 +261,7 @@ def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
             canvas_width = max(art_width, min(max_width, 42))
             left_padding = " " * ((canvas_width - art_width) // 2)
             centered = tuple(left_padding + line for line in art)
-            return (*centered, banner_branding(canvas_width))
+            return (*centered, banner_branding())
     return compact_board_banner(safe_name, max_width)
 
 
@@ -278,6 +274,17 @@ def clipped(value: Any, width: int) -> str:
     if width == 1:
         return "…"
     return text[: width - 1] + "…"
+
+
+def forum_count_columns(forum: dict[str, Any]) -> str:
+    """Return a constant-width forum summary for stable right-side columns."""
+
+    unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
+    return (
+        f"{int(forum['topics']):>4} TOPICS  "
+        f"{int(forum['posts']):>4} POSTS  "
+        f"{unread:>8}"
+    )
 
 
 def human_size(size: int) -> str:
@@ -420,11 +427,10 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
     put(cursor + 2, 3, "CHANNELS")
     y = cursor + 3
     for forum in data["forums"]:
-        unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
         left = f" {forum['icon']} {forum['name']}"
-        right = f"{forum['topics']}T {forum['posts']}P  {unread} "
+        right = forum_count_columns(forum)
         gap = max(1, width - 4 - len(left) - len(right))
-        put(y, 2, clipped(left + " " * gap + right, width - 4))
+        put(y, 2, clipped(left + " " * gap + right + " ", width - 4))
         y += 1
         if y >= height - 5:
             break
@@ -694,18 +700,24 @@ class App:
             is_selected = index == self.selected
             attr = self.selected_attr if is_selected else self.primary
             marker = "▶" if is_selected else " "
-            unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
-            counts = f"{forum['topics']:>3} TOPICS  {forum['posts']:>4} POSTS  {unread:>7}"
+            counts = forum_count_columns(forum)
+            row_width = width - 4
+            counts_start = row_width - len(counts) - 1
             if width >= 86:
                 name_width = 28
                 left = clipped(f"{marker} {forum['icon']}  {forum['name']}", name_width).ljust(name_width)
-                desc_width = width - name_width - len(counts) - 9
-                row = f" {left} {clipped(forum['description'], desc_width).ljust(desc_width)} {counts} "
+                prefix = f" {left} "
+                desc_width = max(1, counts_start - len(prefix) - 1)
+                description = clipped(
+                    forum["description"],
+                    desc_width,
+                ).ljust(desc_width)
+                row = f"{prefix}{description} {counts} "
             else:
-                available = width - len(counts) - 7
+                available = max(1, counts_start - 2)
                 forum_label = f"{marker} {forum['icon']} {forum['name']}"
                 row = f" {clipped(forum_label, available).ljust(available)} {counts} "
-            self.add(cursor + index, 2, row.ljust(width - 4), attr, width - 4)
+            self.add(cursor + index, 2, row.ljust(row_width), attr, row_width)
         cursor += max_forums + 1
         if cursor < height - 4:
             self.hline(cursor, 2, width - 4, "─", self.primary)
