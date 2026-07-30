@@ -2,6 +2,33 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.4.0 — 2026-07-30
+
+### Added
+
+- Direct terminal-assisted board uploads from a member's computer. iTerm2 opens
+  the Mac file picker, including multiple selection and Cmd-Shift-G path entry;
+  Kitty can request a confirmed local path through its transfer helper.
+- Safe iTerm2 archive intake with regular-file-only extraction, traversal
+  rejection, sanitized names, partial-file cleanup, and 50-file/1-GiB intake
+  limits before the normal board attachment limits are applied.
+- `[D]elete` on both the mail list and open-message screens. Deletion removes
+  only that member's inbox or sent copy and is audit logged.
+
+### Changed
+
+- Renamed the user-facing Private area to `[M]ail`. To preserve unambiguous
+  first-letter navigation, the former Main shortcut is now `[O]verview`.
+- Split Transfer Center upload controls into `[U]pload local` and `[E]xisting
+  Pi path`; the latter retains absolute-path and wildcard SFTP staging.
+
+### Fixed
+
+- Removed the snapshot-only trailing cell that could truncate `ALL READ` at
+  otherwise valid terminal widths.
+- Preserved existing Kitty staging files after attaching them to a board post
+  and cleaned temporary iTerm2 archives on all error paths.
+
 ## 1.3.2 — 2026-07-30
 
 ### Refined

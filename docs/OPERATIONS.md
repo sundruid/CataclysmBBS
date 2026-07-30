@@ -92,19 +92,30 @@ OS user.
 
 ## Transfers and image viewing
 
-SFTP runs as a separate SSH subsystem; the curses session cannot browse the
-filesystem of the computer running the terminal. Move local files to the Pi in
-a second session:
+Ordinary SSH does not expose the computer running the terminal as a remote
+filesystem. CataclysmBBS uses opt-in terminal transfer protocols to bridge that
+boundary. In iTerm2, select a post, press `x`, then `u`; the Mac file picker
+opens. Cmd-Shift-G accepts a pasted absolute Mac path, and normal multiple
+selection is supported. Kitty can instead request a local path through its
+confirmed transfer helper.
+
+If the terminal does not support either protocol, move local files to the Pi
+with SFTP in a second session:
 
 ```sh
 sftp pi
 ```
 
-In the TUI, select a post and press `x` to make it the upload target. Press `u`
+In the TUI, select a post and press `x` to make it the upload target. Press `e`
 and enter a full server-side path or wildcard under the current user's home.
 Choose multiple matching files with `Space`; the TUI reports aggregate byte and
 file progress. For downloads, use `Space` or `f` to select attachments, press
 `d`, and enter a full destination directory under the current user's home.
+
+iTerm2 selections arrive as a tar.gz stream. The TUI accepts only regular
+files, rejects absolute/traversal paths, flattens and sanitizes names, removes
+partial results on failure, and caps terminal intake at 50 files and 1 GiB
+before the service applies its configured per-attachment size limit.
 
 Press `g` in the Transfer Center to save an image display mode, then `v` on an
 image. Text-only is the default. Kitty mode accepts PNG. iTerm2 mode sends the

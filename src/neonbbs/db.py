@@ -88,7 +88,11 @@ CREATE TABLE IF NOT EXISTS private_messages (
     subject TEXT NOT NULL CHECK(length(subject) BETWEEN 1 AND 120),
     body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 12000),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    read_at TEXT
+    read_at TEXT,
+    sender_deleted INTEGER NOT NULL DEFAULT 0
+        CHECK(sender_deleted IN (0, 1)),
+    recipient_deleted INTEGER NOT NULL DEFAULT 0
+        CHECK(recipient_deleted IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS blocked_users (
@@ -212,6 +216,20 @@ def initialize(path: str | Path) -> None:
             )
         if "active" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        message_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(private_messages)")
+        }
+        if "sender_deleted" not in message_columns:
+            conn.execute(
+                "ALTER TABLE private_messages ADD COLUMN sender_deleted "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        if "recipient_deleted" not in message_columns:
+            conn.execute(
+                "ALTER TABLE private_messages ADD COLUMN recipient_deleted "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
         post_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(posts)")
         }

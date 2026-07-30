@@ -4,19 +4,19 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.3.0 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.4.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 It includes:
 
 - five seeded forums, topics, threaded replies, search, and unread counts;
-- private inbox/sent messaging with replies and per-user unread counts;
+- inbox/sent mail with replies, per-user deletion, and unread counts;
 - a member directory with roles and posting activity;
 - private, BBS-native IRC-style chat with channels, a nick list, commands,
   per-user settings, and seen-only history;
 - image, video, and general-file attachments up to an administrator-set limit;
-- multi-file upload/download selection, full server paths, wildcards, and
-  aggregate progress indicators;
+- terminal-assisted local uploads, SFTP-staged full server paths and wildcards,
+  multi-file upload/download selection, and aggregate progress indicators;
 - optional inline image viewing for Kitty, iTerm2, and Sixel terminals, with a
   safe text-only default;
 - an Admin menu for complete forum/category, topic, post, banner, and
@@ -46,7 +46,7 @@ Inside the board:
 - `↑/↓` or `j/k` selects an item.
 - `Enter` opens a forum or topic.
 - The persistent footer uses classic first-letter navigation:
-  `[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
+  `[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
   Only administrators see `[A]dmin`.
 - `n` creates a topic, `r` replies, and `f` attaches a file.
 - `x` opens the Transfer Center; `Space` selects multiple files and `f` selects
@@ -55,8 +55,13 @@ Inside the board:
   settings from the Transfer Center.
 
 When composing a forum topic or reply, press `Esc`, then choose `[S]ave`,
-`[C]ontinue`, or `[D]iscard`. Private-message composition uses the same
+`[C]ontinue`, or `[D]iscard`. Mail composition uses the same
 letter-driven menu but labels the action `[S]end`.
+
+Press `m` for Mail. The inbox and sent list switch with `Tab`; `n` composes,
+`r` replies, and `d` deletes from either the list or an open message after
+confirmation. Deleting mail removes only your copy, so a recipient deleting an
+inbox item does not erase the sender's sent copy.
 
 ## IRC-style chat
 
@@ -81,14 +86,20 @@ offline chat. Returning to IRC automatically loads that personal seen history.
 Long lines wrap at word boundaries with hanging indentation under the original
 timestamp and nickname.
 
-Upload a file from another computer:
+To upload directly from the Mac running iTerm2, select one of your posts, press
+`x`, then `u`. The Mac file picker opens; press Cmd-Shift-G to paste an exact
+local path such as `/Users/alice/Desktop/photo.jpg`, or select multiple files.
+CataclysmBBS receives the selection and shows aggregate board-upload progress.
+
+Kitty users can choose its confirmed terminal-transfer path. If the terminal
+does not support local transfer, stage files with SFTP:
 
 ```sh
 sftp alice@your-pi
 sftp> put photo.jpg bbs-files/uploads/photo.jpg
 ```
 
-Then open one of your posts, press `x`, and press `u`. Enter a full path such as
+Then open one of your posts, press `x`, and press `e`. Enter a full Pi path such as
 `/home/alice/bbs-files/uploads/photo.jpg` or a wildcard such as
 `/home/alice/bbs-files/uploads/*.jpg`. Choose one or more matches and watch the
 aggregate upload progress. Downloads use the same multi-select workflow and
@@ -165,7 +176,7 @@ data administration stays on the peer-authenticated service API.
 Every service request is logged to the system journal with a short request ID,
 OS username, operation, relevant object IDs, outcome, error, and elapsed time.
 This captures the use case that triggered a problem without recording post
-bodies, private-message text, file data, or cryptographic keys.
+bodies, mail text, file data, or cryptographic keys.
 
 ```sh
 sudo journalctl -u cataclysmbbs.service --since today

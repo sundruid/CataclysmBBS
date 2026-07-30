@@ -3,22 +3,25 @@ from __future__ import annotations
 import io
 import pwd
 import socket
+import tarfile
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 
-from neonbbs.client import BBSClient
+from neonbbs.client import BBSClient, ClientError
 from neonbbs.core import BBSCore
 from neonbbs.service import NeonServer, RequestHandler
 from neonbbs.ui import (
     App,
     build_home_snapshot,
+    extract_terminal_upload_archive,
     forum_count_columns,
     modal_window,
     normalize_public_key,
     render_board_banner,
     theme_color,
+    terminal_upload_mode,
     valid_public_key,
     wrap_irc_line,
 )
@@ -55,7 +58,8 @@ class ServiceTests(unittest.TestCase):
         home = self.client.call("home")
         snapshot = build_home_snapshot(home, 100, 30)
         self.assertIn("CataclysmBBS", snapshot)
-        self.assertIn("[P]rivate", snapshot)
+        self.assertIn("[M]ail", snapshot)
+        self.assertIn("[O]verview", snapshot)
         self.assertIn("[I]RC", snapshot)
         self.assertIn("ALL READ", snapshot)
         self.assertNotIn("[A]dmin", snapshot)
@@ -66,6 +70,69 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
+    def test_terminal_upload_mode_detection(self) -> None:
+        self.assertEqual(
+            terminal_upload_mode({"LC_TERMINAL": "iTerm2"}),
+            "iterm2",
+        )
+        self.assertEqual(
+            terminal_upload_mode({"TERM": "xterm-kitty"}),
+            "kitty",
+        )
+        self.assertEqual(
+            terminal_upload_mode({"KITTY_WINDOW_ID": "9"}),
+            "kitty",
+        )
+        self.assertIsNone(terminal_upload_mode({"TERM": "xterm-256color"}))
+
+    def test_terminal_upload_archive_is_flattened_and_sanitized(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_dir:
+            root = Path(raw_dir)
+            archive_path = root / "selection.tgz"
+            destination = root / "uploads"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name, contents in (
+                    ("selection/Photos/cat photo.jpg", b"cat"),
+                    ("selection/Notes/hello?.txt", b"hello"),
+                ):
+                    member = tarfile.TarInfo(name)
+                    member.size = len(contents)
+                    archive.addfile(member, io.BytesIO(contents))
+
+            extracted = extract_terminal_upload_archive(
+                archive_path,
+                destination,
+            )
+            self.assertEqual(
+                [path.name for path in extracted],
+                ["cat photo.jpg", "hello_.txt"],
+            )
+            self.assertEqual(extracted[0].read_bytes(), b"cat")
+            self.assertEqual(extracted[1].read_bytes(), b"hello")
+
+    def test_terminal_upload_archive_rejects_traversal_without_partial_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as raw_dir:
+            root = Path(raw_dir)
+            archive_path = root / "unsafe.tgz"
+            destination = root / "uploads"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                safe = tarfile.TarInfo("safe.txt")
+                safe.size = 4
+                archive.addfile(safe, io.BytesIO(b"safe"))
+                unsafe = tarfile.TarInfo("../escape.txt")
+                unsafe.size = 6
+                archive.addfile(unsafe, io.BytesIO(b"escape"))
+
+            with self.assertRaisesRegex(ClientError, "UNSAFE PATH"):
+                extract_terminal_upload_archive(archive_path, destination)
+            self.assertFalse((root / "escape.txt").exists())
+            self.assertEqual(
+                list(destination.glob("*")) if destination.exists() else [],
+                [],
+            )
+
     def test_forum_count_columns_have_fixed_alignment(self) -> None:
         rows = [
             forum_count_columns({"topics": 3, "posts": 3, "unread": 0}),
@@ -77,6 +144,28 @@ class UtilityTests(unittest.TestCase):
             self.assertEqual(len({row.index(label) for row in rows}), 1)
         self.assertEqual(rows[0].index("ALL READ"), rows[2].index("ALL READ"))
         self.assertEqual(rows[1].index("7 NEW"), rows[0].index("ALL READ") + 3)
+
+        snapshot = build_home_snapshot(
+            {
+                "board": {"banner_name": "CataclysmBBS"},
+                "profile": {"username": "ken", "role": "admin"},
+                "stats": {"users": 2, "topics": 3, "posts": 3},
+                "forums": [
+                    {
+                        "icon": "◆",
+                        "name": "General Transmission",
+                        "topics": 3,
+                        "posts": 3,
+                        "unread": 0,
+                    }
+                ],
+                "recent": [],
+            },
+            100,
+            30,
+        )
+        self.assertIn("ALL READ", snapshot)
+        self.assertNotIn("ALL REA…", snapshot)
 
     def test_back_from_topic_refreshes_forum_and_reselects_topic(self) -> None:
         class Client:

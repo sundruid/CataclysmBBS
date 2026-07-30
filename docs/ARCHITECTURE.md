@@ -50,7 +50,9 @@ attachment directories are `0700`, owned by
 `neonbbs-svc:neonbbs-data`.
 
 Roles are `member`, `moderator`, and `admin`. A member can attach only to their
-own post. Private messages are visible only to their sender and recipient.
+own post. Mail is visible only to its sender and recipient. Each side has an
+independent deleted flag, so inbox and sent deletion remove only that member's
+copy; the row is removed after both copies are deleted.
 Suspended or blocked accounts are refused before request dispatch.
 
 IRC-style chat is internal to authenticated BBS accounts. There is no public
@@ -58,12 +60,18 @@ IRC listener, network gateway, guest nickname, or user-supplied identity.
 
 ## Transfers
 
-SFTP uploads normally land in `~/bbs-files/uploads`. The TUI accepts an
-absolute server-side path or wildcard, confines resolved paths to the current
-OS user's home, filters symlinks/non-files, and caps a batch at 50 files. When a
-member attaches a file, the client reads and sends it in bounded chunks. The
-service enforces the declared size, hashes the bytes, assigns an opaque stored
-name, and records media metadata.
+iTerm2 local upload uses its user-approved RequestUpload sequence to transfer a
+multiple-selection tar.gz stream from the terminal computer. The TUI extracts
+only regular files, rejects unsafe paths, sanitizes and flattens names, cleans
+partial files, and caps intake at 50 files/1 GiB. Kitty local upload delegates
+the selected path to its user-confirmed transfer helper.
+
+SFTP uploads normally land in `~/bbs-files/uploads`. The TUI's `[E]xisting Pi
+path` route accepts an absolute server-side path or wildcard, confines resolved
+paths to the current OS user's home, filters symlinks/non-files, and caps a
+batch at 50 files. When a member attaches a file, the client reads and sends it
+in bounded chunks. The service enforces the declared size, hashes the bytes,
+assigns an opaque stored name, and records media metadata.
 
 Downloads reverse the process into a temporary user-owned file. The client
 checks SHA-256 before atomically placing it in a home-confined destination.
