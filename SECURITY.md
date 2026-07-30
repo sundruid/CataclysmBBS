@@ -46,6 +46,10 @@ tokens, or uploaded media in a report.
 - OS-user creation/deletion from the TUI is limited by a generated sudoers rule
   to two guarded `bb-admin` command forms. Account deletion refuses the current
   administrator, root, and the service account, and preserves home directories.
+- Board identity and forum/category, topic, post, and user administration
+  require the exact `admin` role at the service boundary. Destructive category
+  operations cannot remove the final forum, and opening posts must be managed
+  through their topic.
 
 Administrators should use SSH public-key authentication, disable unused
 accounts promptly, keep Debian security updates current, and review

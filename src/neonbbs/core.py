@@ -18,6 +18,7 @@ from .db import connect, initialize
 
 USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 IRC_CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+BANNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,23}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 THEMES = {"neon", "amber", "cyan", "synthwave", "ice", "red"}
 IMAGE_MODES = {"text", "kitty", "iterm2", "sixel"}
@@ -149,6 +150,16 @@ class BBSCore:
                 "messages": self._messages,
                 "message": self._message,
                 "send_message": self._send_message,
+                "admin_set_banner": self._admin_set_banner,
+                "admin_forums": self._admin_forums,
+                "admin_create_forum": self._admin_create_forum,
+                "admin_rename_forum": self._admin_rename_forum,
+                "admin_move_forum": self._admin_move_forum,
+                "admin_delete_forum": self._admin_delete_forum,
+                "admin_rename_topic": self._admin_rename_topic,
+                "admin_move_topic": self._admin_move_topic,
+                "admin_edit_post": self._admin_edit_post,
+                "admin_move_post": self._admin_move_post,
                 "admin_update_user": self._admin_update_user,
                 "admin_delete_user": self._admin_delete_user,
                 "admin_delete_topic": self._admin_delete_topic,
@@ -232,7 +243,20 @@ class BBSCore:
                 (username,),
             ).fetchone()
         )
-        return {"forums": forums, "recent": recent, "stats": stats, "profile": profile}
+        banner_row = conn.execute(
+            "SELECT value FROM board_settings WHERE key = 'banner_name'"
+        ).fetchone()
+        return {
+            "forums": forums,
+            "recent": recent,
+            "stats": stats,
+            "profile": profile,
+            "board": {
+                "banner_name": (
+                    banner_row["value"] if banner_row else "CataclysmBBS"
+                )
+            },
+        }
 
     def _forum(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -284,7 +308,11 @@ class BBSCore:
             raise BBSException("topic not found")
         posts = []
         for row in conn.execute(
-            "SELECT * FROM posts WHERE topic_id = ? ORDER BY created_at, id",
+            """
+            SELECT * FROM posts
+             WHERE topic_id = ?
+             ORDER BY is_opening DESC, created_at, id
+            """,
             (topic_id,),
         ):
             post = dict(row)
@@ -327,7 +355,10 @@ class BBSCore:
             )
             topic_id = int(cur.lastrowid)
             cur = conn.execute(
-                "INSERT INTO posts(topic_id, author, body) VALUES (?, ?, ?)",
+                """
+                INSERT INTO posts(topic_id, author, body, is_opening)
+                VALUES (?, ?, ?, 1)
+                """,
                 (topic_id, username, body),
             )
             post_id = int(cur.lastrowid)
@@ -833,6 +864,382 @@ class BBSCore:
         if not row or not row["active"] or row["role"] != "admin":
             raise BBSException("administrator access required")
 
+    def _admin_set_banner(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, str]:
+        self._require_admin(conn, username)
+        banner_name = clean_text(
+            args.get("banner_name"),
+            name="banner name",
+            minimum=1,
+            maximum=24,
+        )
+        if not BANNER_NAME_RE.fullmatch(banner_name):
+            raise BBSException(
+                "banner name may use letters, numbers, spaces, ., _ or -"
+            )
+        conn.execute(
+            """
+            INSERT INTO board_settings(key, value)
+            VALUES ('banner_name', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (banner_name,),
+        )
+        return {"banner_name": banner_name}
+
+    def _admin_forums(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        forums = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT f.id, f.slug, f.name, f.description, f.icon, f.sort_order,
+                       COUNT(DISTINCT t.id) AS topics,
+                       COUNT(DISTINCT p.id) AS posts
+                  FROM forums f
+             LEFT JOIN topics t ON t.forum_id = f.id
+             LEFT JOIN posts p ON p.topic_id = t.id
+              GROUP BY f.id
+              ORDER BY f.sort_order, f.id
+                """
+            )
+        ]
+        topics_by_forum: dict[int, list[dict[str, Any]]] = {
+            int(forum["id"]): [] for forum in forums
+        }
+        for row in conn.execute(
+            """
+            SELECT t.id, t.forum_id, t.title, t.author, t.updated_at,
+                   COUNT(p.id) AS posts
+              FROM topics t
+         LEFT JOIN posts p ON p.topic_id = t.id
+          GROUP BY t.id
+          ORDER BY t.updated_at DESC, t.id DESC
+            """
+        ):
+            topics_by_forum[int(row["forum_id"])].append(dict(row))
+        for forum in forums:
+            forum["topic_list"] = topics_by_forum[int(forum["id"])]
+        return {"forums": forums}
+
+    def _admin_create_forum(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        name = clean_text(
+            args.get("name"), name="forum name", minimum=1, maximum=60
+        )
+        description = clean_text(
+            args.get("description"),
+            name="forum description",
+            minimum=1,
+            maximum=200,
+        )
+        icon = clean_text(
+            args.get("icon") or "◆",
+            name="forum icon",
+            minimum=1,
+            maximum=4,
+        )
+        base_slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48]
+        if not base_slug:
+            base_slug = "forum"
+        slug = base_slug
+        suffix = 2
+        while conn.execute(
+            "SELECT 1 FROM forums WHERE slug = ?", (slug,)
+        ).fetchone():
+            suffix_text = f"-{suffix}"
+            slug = base_slug[: 48 - len(suffix_text)] + suffix_text
+            suffix += 1
+            if suffix > 999:
+                raise BBSException("could not create a unique forum name")
+        sort_order = int(
+            conn.execute(
+                "SELECT COALESCE(MAX(sort_order), 0) + 10 FROM forums"
+            ).fetchone()[0]
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO forums(slug, name, description, icon, sort_order)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (slug, name, description, icon, sort_order),
+        )
+        return {
+            "forum_id": int(cur.lastrowid),
+            "slug": slug,
+            "name": name,
+            "sort_order": sort_order,
+        }
+
+    def _admin_rename_forum(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        name = clean_text(
+            args.get("name"), name="forum name", minimum=1, maximum=60
+        )
+        cur = conn.execute(
+            "UPDATE forums SET name = ? WHERE id = ?", (name, forum_id)
+        )
+        if not cur.rowcount:
+            raise BBSException("forum not found")
+        return {"forum_id": forum_id, "name": name}
+
+    def _admin_move_forum(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        direction = args.get("direction")
+        if direction not in {"up", "down"}:
+            raise BBSException("forum direction must be up or down")
+        rows = list(
+            conn.execute(
+                "SELECT id, sort_order FROM forums ORDER BY sort_order, id"
+            )
+        )
+        current_index = next(
+            (index for index, row in enumerate(rows) if row["id"] == forum_id),
+            None,
+        )
+        if current_index is None:
+            raise BBSException("forum not found")
+        target_index = current_index + (-1 if direction == "up" else 1)
+        if not 0 <= target_index < len(rows):
+            raise BBSException(f"forum is already at the {direction} edge")
+        current = rows[current_index]
+        target = rows[target_index]
+        temporary = min(int(row["sort_order"]) for row in rows) - 1000
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE forums SET sort_order = ? WHERE id = ?",
+                (temporary, current["id"]),
+            )
+            conn.execute(
+                "UPDATE forums SET sort_order = ? WHERE id = ?",
+                (current["sort_order"], target["id"]),
+            )
+            conn.execute(
+                "UPDATE forums SET sort_order = ? WHERE id = ?",
+                (target["sort_order"], current["id"]),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return {
+            "forum_id": forum_id,
+            "direction": direction,
+            "sort_order": int(target["sort_order"]),
+        }
+
+    def _admin_delete_forum(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if (
+                int(conn.execute("SELECT COUNT(*) FROM forums").fetchone()[0])
+                <= 1
+            ):
+                raise BBSException("the final forum cannot be deleted")
+            row = conn.execute(
+                """
+                SELECT f.name, COUNT(DISTINCT t.id) AS topics,
+                       COUNT(DISTINCT p.id) AS posts
+                  FROM forums f
+             LEFT JOIN topics t ON t.forum_id = f.id
+             LEFT JOIN posts p ON p.topic_id = t.id
+                 WHERE f.id = ?
+              GROUP BY f.id
+                """,
+                (forum_id,),
+            ).fetchone()
+            if not row:
+                raise BBSException("forum not found")
+            stored_names = [
+                item["stored_name"]
+                for item in conn.execute(
+                    """
+                    SELECT a.stored_name
+                      FROM attachments a
+                      JOIN posts p ON p.id = a.post_id
+                      JOIN topics t ON t.id = p.topic_id
+                     WHERE t.forum_id = ?
+                    """,
+                    (forum_id,),
+                )
+            ]
+            conn.execute("DELETE FROM forums WHERE id = ?", (forum_id,))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        orphaned = self._remove_attachment_files(stored_names)
+        return {
+            "forum_id": forum_id,
+            "name": row["name"],
+            "topics": int(row["topics"]),
+            "posts": int(row["posts"]),
+            "orphaned_files": orphaned,
+        }
+
+    def _admin_rename_topic(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            topic_id = int(args.get("topic_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid topic")
+        title = clean_text(
+            args.get("title"), name="topic title", minimum=1, maximum=120
+        )
+        cur = conn.execute(
+            """
+            UPDATE topics SET title = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?
+            """,
+            (title, topic_id),
+        )
+        if not cur.rowcount:
+            raise BBSException("topic not found")
+        return {"topic_id": topic_id, "title": title}
+
+    def _admin_move_topic(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            topic_id = int(args.get("topic_id"))
+            target_forum_id = int(args.get("target_forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid topic or target forum")
+        if not conn.execute(
+            "SELECT 1 FROM forums WHERE id = ?", (target_forum_id,)
+        ).fetchone():
+            raise BBSException("target forum not found")
+        row = conn.execute(
+            "SELECT forum_id, title FROM topics WHERE id = ?", (topic_id,)
+        ).fetchone()
+        if not row:
+            raise BBSException("topic not found")
+        if int(row["forum_id"]) == target_forum_id:
+            raise BBSException("topic is already in that forum")
+        conn.execute(
+            """
+            UPDATE topics SET forum_id = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?
+            """,
+            (target_forum_id, topic_id),
+        )
+        return {
+            "topic_id": topic_id,
+            "title": row["title"],
+            "forum_id": target_forum_id,
+        }
+
+    def _admin_edit_post(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            post_id = int(args.get("post_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid post")
+        body = clean_text(
+            args.get("body"), name="post body", minimum=1, maximum=12000
+        )
+        row = conn.execute(
+            "SELECT topic_id FROM posts WHERE id = ?", (post_id,)
+        ).fetchone()
+        if not row:
+            raise BBSException("post not found")
+        conn.execute(
+            "UPDATE posts SET body = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (body, post_id),
+        )
+        conn.execute(
+            "UPDATE topics SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (row["topic_id"],),
+        )
+        return {"post_id": post_id, "topic_id": int(row["topic_id"])}
+
+    def _admin_move_post(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            post_id = int(args.get("post_id"))
+            target_topic_id = int(args.get("target_topic_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid post or target topic")
+        row = conn.execute(
+            """
+            SELECT p.topic_id, p.author, p.is_opening
+              FROM posts p WHERE p.id = ?
+            """,
+            (post_id,),
+        ).fetchone()
+        if not row:
+            raise BBSException("post not found")
+        if bool(row["is_opening"]):
+            raise BBSException("move the topic instead of its opening post")
+        if int(row["topic_id"]) == target_topic_id:
+            raise BBSException("post is already in that topic")
+        if not conn.execute(
+            "SELECT 1 FROM topics WHERE id = ?", (target_topic_id,)
+        ).fetchone():
+            raise BBSException("target topic not found")
+        old_topic_id = int(row["topic_id"])
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE posts SET parent_id = NULL WHERE parent_id = ?",
+                (post_id,),
+            )
+            conn.execute(
+                """
+                UPDATE posts SET topic_id = ?, parent_id = NULL WHERE id = ?
+                """,
+                (target_topic_id, post_id),
+            )
+            conn.execute(
+                """
+                UPDATE topics SET updated_at = CURRENT_TIMESTAMP
+                 WHERE id IN (?, ?)
+                """,
+                (old_topic_id, target_topic_id),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return {
+            "post_id": post_id,
+            "old_topic_id": old_topic_id,
+            "topic_id": target_topic_id,
+            "author": row["author"],
+        }
+
     def _admin_update_user(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
     ) -> dict[str, Any]:
@@ -988,16 +1395,14 @@ class BBSCore:
             raise BBSException("invalid post")
         row = conn.execute(
             """
-            SELECT p.topic_id, p.author,
-                   (SELECT MIN(first.id) FROM posts first
-                     WHERE first.topic_id = p.topic_id) AS opening_post_id
+            SELECT p.topic_id, p.author, p.is_opening
               FROM posts p WHERE p.id = ?
             """,
             (post_id,),
         ).fetchone()
         if not row:
             raise BBSException("post not found")
-        if row["opening_post_id"] == post_id:
+        if bool(row["is_opening"]):
             raise BBSException("delete the topic to remove its opening post")
         stored_names = [
             item["stored_name"]

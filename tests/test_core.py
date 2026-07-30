@@ -61,6 +61,35 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(BBSException):
             self.core.handle(self.alice, "set_theme", {"theme": "invisible"})
 
+    def test_admin_can_rename_board_but_cataclysm_branding_is_ui_owned(self) -> None:
+        self.assertEqual(
+            self.core.handle(self.alice, "home")["board"]["banner_name"],
+            "CataclysmBBS",
+        )
+        with self.assertRaisesRegex(BBSException, "administrator"):
+            self.core.handle(
+                self.bob,
+                "admin_set_banner",
+                {"banner_name": "Radio Ranch"},
+            )
+        self.make_admin()
+        result = self.core.handle(
+            self.alice,
+            "admin_set_banner",
+            {"banner_name": "Radio Ranch"},
+        )
+        self.assertEqual(result["banner_name"], "Radio Ranch")
+        self.assertEqual(
+            self.core.handle(self.bob, "home")["board"]["banner_name"],
+            "Radio Ranch",
+        )
+        with self.assertRaisesRegex(BBSException, "banner name"):
+            self.core.handle(
+                self.alice,
+                "admin_set_banner",
+                {"banner_name": "Bad / Board"},
+            )
+
     def test_image_display_mode_is_per_user_and_validated(self) -> None:
         self.assertEqual(self.core.handle(self.alice, "home")["profile"]["image_mode"], "text")
         self.core.handle(self.alice, "set_image_mode", {"image_mode": "iterm2"})
@@ -325,6 +354,127 @@ class CoreTests(unittest.TestCase):
                 self.bob,
                 "admin_delete_topic",
                 {"topic_id": 999},
+            )
+
+    def test_admin_manages_forums_topics_and_posts(self) -> None:
+        self.make_admin()
+        initial = self.core.handle(self.alice, "admin_forums")["forums"]
+        self.assertEqual(len(initial), 5)
+        with self.assertRaisesRegex(BBSException, "administrator"):
+            self.core.handle(self.bob, "admin_forums")
+
+        created_forum = self.core.handle(
+            self.alice,
+            "admin_create_forum",
+            {
+                "name": "Radio Room",
+                "description": "Live RF projects and operating notes.",
+                "icon": "⌁",
+            },
+        )
+        forum_id = created_forum["forum_id"]
+        self.core.handle(
+            self.alice,
+            "admin_rename_forum",
+            {"forum_id": forum_id, "name": "Radio Shack"},
+        )
+        self.core.handle(
+            self.alice,
+            "admin_move_forum",
+            {"forum_id": forum_id, "direction": "up"},
+        )
+        forums = self.core.handle(self.alice, "admin_forums")["forums"]
+        self.assertEqual(forums[-2]["name"], "Radio Shack")
+
+        source_topic = self.create_topic()
+        self.core.handle(
+            self.alice,
+            "admin_rename_topic",
+            {"topic_id": source_topic["topic_id"], "title": "Renamed signal"},
+        )
+        self.core.handle(
+            self.alice,
+            "admin_move_topic",
+            {
+                "topic_id": source_topic["topic_id"],
+                "target_forum_id": forum_id,
+            },
+        )
+        moved_topic = self.core.handle(
+            self.alice, "topic", {"topic_id": source_topic["topic_id"]}
+        )
+        self.assertEqual(moved_topic["topic"]["title"], "Renamed signal")
+        self.assertEqual(moved_topic["topic"]["forum_id"], forum_id)
+
+        reply = self.core.handle(
+            self.bob,
+            "reply",
+            {"topic_id": source_topic["topic_id"], "body": "Original post text."},
+        )
+        self.core.handle(
+            self.alice,
+            "admin_edit_post",
+            {"post_id": reply["post_id"], "body": "Edited by the administrator."},
+        )
+        second_topic = self.core.handle(
+            self.alice,
+            "new_topic",
+            {
+                "forum_id": forum_id,
+                "title": "Destination topic",
+                "body": "Opening destination post.",
+            },
+        )
+        self.core.handle(
+            self.alice,
+            "admin_move_post",
+            {
+                "post_id": reply["post_id"],
+                "target_topic_id": second_topic["topic_id"],
+            },
+        )
+        destination = self.core.handle(
+            self.alice, "topic", {"topic_id": second_topic["topic_id"]}
+        )
+        self.assertTrue(destination["posts"][0]["is_opening"])
+        self.assertEqual(destination["posts"][-1]["body"], "Edited by the administrator.")
+        with self.assertRaisesRegex(BBSException, "opening post"):
+            self.core.handle(
+                self.alice,
+                "admin_move_post",
+                {
+                    "post_id": source_topic["post_id"],
+                    "target_topic_id": second_topic["topic_id"],
+                },
+            )
+
+        deleted = self.core.handle(
+            self.alice,
+            "admin_delete_forum",
+            {"forum_id": forum_id},
+        )
+        self.assertEqual(deleted["name"], "Radio Shack")
+        self.assertEqual(deleted["topics"], 2)
+        with self.assertRaisesRegex(BBSException, "topic not found"):
+            self.core.handle(
+                self.alice, "topic", {"topic_id": second_topic["topic_id"]}
+            )
+
+    def test_admin_cannot_delete_final_forum(self) -> None:
+        self.make_admin()
+        conn = self.core._conn()
+        try:
+            keep_id = conn.execute(
+                "SELECT id FROM forums ORDER BY sort_order LIMIT 1"
+            ).fetchone()["id"]
+            conn.execute("DELETE FROM forums WHERE id != ?", (keep_id,))
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(BBSException, "final forum"):
+            self.core.handle(
+                self.alice,
+                "admin_delete_forum",
+                {"forum_id": keep_id},
             )
 
     def test_admin_delete_user_blocks_login_and_preserves_public_content(self) -> None:

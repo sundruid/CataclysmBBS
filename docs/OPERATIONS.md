@@ -43,7 +43,7 @@ sudo passwd alice
 Public keys are preferred. Remove or lock abandoned OS accounts promptly.
 
 The enrolled administrator can perform the same account workflow inside the
-TUI: press `o`, then `u`, then `n`. The public key is pasted into a dedicated
+TUI: press `a`, then `u`, then `n`. The public key is pasted into a dedicated
 multiline box and is used only to populate the user's OpenSSH
 `authorized_keys`; it is not stored in the BBS database or service journal.
 
@@ -61,12 +61,34 @@ sudo bb-admin role alice member
 sudo bb-admin user-list
 ```
 
-From the TUI, press `o`, then `u`. `Enter`/`e` modifies the selected member,
+From the TUI, press `a`, then `u`. `Enter`/`e` modifies the selected member,
 `n` creates a member, and `d` deletes one. Suspending a user keeps the account
 and public content but refuses BBS login. BBS deletion blocks silent
 re-registration, deletes that user's private-message participation, and
 reassigns their public topics/posts to `Deleted User`. The optional OS deletion
 uses `userdel` without `--remove`, preserving the home directory.
+
+## Board and content administration
+
+Only accounts with the exact `admin` role see `[A]dmin` in the persistent
+footer. Press `a` to open the control screen:
+
+- `f` manages top-level forum categories: `n` adds, `r` renames, `m` moves,
+  and `d` deletes;
+- `t` manages the topic selected before entering Admin: `a` adds, `r` renames,
+  `m` moves to another forum, and `d` deletes;
+- `p` manages the post selected before entering Admin: `a` adds, `e` edits,
+  `m` moves to another topic, and `d` deletes;
+- `b` changes the installation's large banner name; the small
+  `CataclysmBBS` branding line is permanent;
+- `u` manages users and `v` shows board status.
+
+Topic/post controls appear only when Admin was opened from a suitable forum or
+topic context. Category deletion displays topic/post counts and requires
+typing `DELETE <forum-id>`. The service will not delete the last forum. An
+opening post cannot be moved or deleted separately; use the corresponding topic
+operation. All operations appear in the service journal under the authenticated
+OS user.
 
 ## Transfers and image viewing
 
@@ -81,10 +103,10 @@ sftp pi
 In the TUI, select a post and press `x` to make it the upload target. Press `u`
 and enter a full server-side path or wildcard under the current user's home.
 Choose multiple matching files with `Space`; the TUI reports aggregate byte and
-file progress. For downloads, use `Space` or `g` to select attachments, press
+file progress. For downloads, use `Space` or `f` to select attachments, press
 `d`, and enter a full destination directory under the current user's home.
 
-Press `a` in the Transfer Center to save an image display mode, then `v` on an
+Press `g` in the Transfer Center to save an image display mode, then `v` on an
 image. Text-only is the default. Kitty mode accepts PNG. iTerm2 mode sends the
 documented OSC 1337 inline-image sequence. Sixel mode is available when
 `/usr/bin/img2sixel` is installed. Other formats, videos, and oversized images
@@ -97,11 +119,12 @@ OS-authenticated BBS users and exposes no public IRC port. Seeded channels are
 `#lobby`, `#tech`, and `#after-dark`; valid joined names can be created on
 demand.
 
-Use `c` to type, `/list` to list channels, `/join #name` to move, and
-`/settings` (or `s` from the letter menu) to configure history lines,
-timestamps, the nick list, and mention alerts. The default auto-load is 500
-logical lines. Long terminal rows wrap visually without changing that logical
-line count.
+Use `c` to type and `l` to open the channel picker; select a channel and press
+`Enter` to switch. `/join #name` remains available for
+creating or jumping directly to a named channel. `/settings` (or `s` from the
+letter menu) configures history lines, timestamps, the nick list, and mention
+alerts. The default auto-load is 500 logical lines. Long terminal rows wrap
+visually without changing that logical line count.
 
 History contains only lines the user was present to see. `irc_leave` removes
 presence on a normal exit, and heartbeat expiry covers closed SSH sessions.

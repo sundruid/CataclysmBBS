@@ -16,6 +16,7 @@ from neonbbs.ui import (
     build_home_snapshot,
     modal_window,
     normalize_public_key,
+    render_board_banner,
     theme_color,
     valid_public_key,
     wrap_irc_line,
@@ -50,13 +51,57 @@ class ServiceTests(unittest.TestCase):
         ping = self.client.call("ping")
         self.assertEqual(ping["service"], "cataclysmbbs")
         self.assertEqual(ping["username"], expected_user)
-        snapshot = build_home_snapshot(self.client.call("home"), 100, 30)
+        home = self.client.call("home")
+        snapshot = build_home_snapshot(home, 100, 30)
         self.assertIn("CataclysmBBS", snapshot)
         self.assertIn("[P]rivate", snapshot)
         self.assertIn("[I]RC", snapshot)
+        self.assertIn("ALL READ", snapshot)
+        self.assertNotIn("[A]dmin", snapshot)
         self.assertIn("General Transmission", snapshot)
+        home["profile"]["role"] = "admin"
+        admin_snapshot = build_home_snapshot(home, 100, 30)
+        self.assertIn("[A]dmin", admin_snapshot)
+        self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
+    def test_back_from_topic_refreshes_forum_and_reselects_topic(self) -> None:
+        class Client:
+            def call(self, operation: str, **args: int) -> dict[str, object]:
+                if operation != "forum" or args != {"forum_id": 7}:
+                    raise AssertionError((operation, args))
+                return {
+                    "forum": {"id": 7},
+                    "topics": [
+                        {"id": 99, "title": "Freshly saved"},
+                        {"id": 12, "title": "Older"},
+                    ],
+                }
+
+        app = App.__new__(App)
+        app.client = Client()
+        app.view = "topic"
+        app.data = {"topic": {"id": 99, "forum_id": 7}}
+        app.selected = 0
+        app.topic_return = (
+            "forum",
+            {"forum": {"id": 7}, "topics": [{"id": 12, "title": "Stale"}]},
+            0,
+        )
+        App.go_back(app)
+        self.assertEqual(app.view, "forum")
+        self.assertEqual(app.data["topics"][0]["title"], "Freshly saved")
+        self.assertEqual(app.selected, 0)
+        self.assertIsNone(app.topic_return)
+
+    def test_custom_banner_keeps_small_cataclysm_branding(self) -> None:
+        banner = render_board_banner("Radio Ranch", 100)
+        self.assertEqual(len(banner), 6)
+        self.assertEqual(banner[-1].strip(), "CataclysmBBS")
+        narrow = render_board_banner("Radio Ranch", 28)
+        self.assertIn("Radio Ranch", "\n".join(narrow))
+        self.assertEqual(narrow[-1].strip(), "CataclysmBBS")
+
     def test_public_key_paste_normalization_and_validation(self) -> None:
         pasted = "ssh-ed25519   AAAAC3NzaC1lZDI1NTE5AAAAIGExampleKey==\n alice@laptop"
         normalized = normalize_public_key(pasted)

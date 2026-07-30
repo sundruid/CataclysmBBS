@@ -4,7 +4,7 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.2.0 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.3.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 It includes:
@@ -19,7 +19,10 @@ It includes:
   aggregate progress indicators;
 - optional inline image viewing for Kitty, iTerm2, and Sixel terminals, with a
   safe text-only default;
-- an operator menu for topic/post deletion and OS-backed user administration;
+- an Admin menu for complete forum/category, topic, post, banner, and
+  OS-backed user administration;
+- an administrator-set board identity rendered as large terminal art, with
+  permanent small `CataclysmBBS` product branding beneath it;
 - a responsive `curses` interface that works from compact terminals upward;
 - six per-user color schemes: neon green by default, plus amber phosphor,
   electric cyan, synthwave magenta, ice blue, and red alert;
@@ -43,11 +46,11 @@ Inside the board:
 - `Enter` opens a forum or topic.
 - The persistent footer uses classic first-letter navigation:
   `[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
-  Administrators also see `[O]perator`.
-- `n` creates a topic, `r` replies, and `a` attaches a file.
-- `x` opens the Transfer Center; `Space` selects multiple files and `g` selects
+  Only administrators see `[A]dmin`.
+- `n` creates a topic, `r` replies, and `f` attaches a file.
+- `x` opens the Transfer Center; `Space` selects multiple files and `f` selects
   attachment names using a wildcard.
-- `v` views an image using the saved display mode; `a` opens image Appearance
+- `v` views an image using the saved display mode; `g` opens Graphics
   settings from the Transfer Center.
 
 When composing a forum topic or reply, press `Esc`, then choose `[S]ave`,
@@ -61,9 +64,9 @@ client, not a gateway to public Internet IRC networks. The screen uses familiar
 `#channel`, `<nick>`, action-line, scrollback, and online-nick conventions.
 
 Press `c` to type a chat line; `Enter` sends it and `Esc` returns to the letter
-menu. Commands are:
+menu. Press `l` to open the channel list, then select a channel and press
+`Enter` to switch. Slash commands are:
 
-- `/list` — list channels and current online counts;
 - `/join #channel` — join an existing channel or create a valid new one;
 - `/me action` — send a classic IRC action line;
 - `/clear` — clear the current session display;
@@ -97,9 +100,15 @@ iTerm2 accepts the image formats supported by macOS; Sixel preview requires
 `/usr/bin/img2sixel` on the Pi. Unsupported formats and files over 8 MiB retain
 the normal download path without sending graphics escape sequences.
 
-Administrators press `o` for topic/post deletion and user controls. New-user
-creation includes a multiline SSH-public-key paste box. BBS deletion blocks
-future board access, deletes private messages involving the account, and
+Only administrators see `[A]dmin`. Press `a` to add, rename, reorder, or delete
+top-level forum categories; add, rename, move, or delete topics; add, edit,
+move, or delete posts; change the board's large banner name; or manage users.
+Opening posts cannot be moved or deleted separately—move or delete their topic
+instead. Category and content deletion requires typed confirmation, and the
+final forum cannot be deleted.
+
+New-user creation includes a multiline SSH-public-key paste box. BBS deletion
+blocks future board access, deletes private messages involving the account, and
 preserves public content under `Deleted User`. Optional OS-account deletion
 preserves that user's home directory.
 

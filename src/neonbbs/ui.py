@@ -79,14 +79,78 @@ SSH_PUBLIC_KEY_RE = re.compile(
     r"\s+[A-Za-z0-9+/=]+(?:\s+.*)?$"
 )
 
-BIG_LOGO = (
-    "  ____      _             _                      ____  ____  ____  ",
-    " / ___|__ _| |_ __ _  ___| |_   _ ___ _ __ ___ | __ )| __ )/ ___| ",
-    "| |   / _` | __/ _` |/ __| | | | / __| '_ ` _ \\|  _ \\|  _ \\___ \\ ",
-    "| |__| (_| | || (_| | (__| | |_| \\__ \\ | | | | | |_) | |_) |__) |",
-    " \\____\\__,_|\\__\\__,_|\\___|_|\\__, |___/_| |_| |_|____/|____/|____/ ",
-    "                            |___/       CataclysmBBS                ",
-)
+BLOCK_FONT_RAW = {
+    "A": ".###./#...#/#####/#...#/#...#",
+    "B": "####./#...#/####./#...#/####.",
+    "C": ".####/#..../#..../#..../.####",
+    "D": "####./#...#/#...#/#...#/####.",
+    "E": "#####/#..../####./#..../#####",
+    "F": "#####/#..../####./#..../#....",
+    "G": ".####/#..../#.###/#...#/.###.",
+    "H": "#...#/#...#/#####/#...#/#...#",
+    "I": "#####/..#../..#../..#../#####",
+    "J": "..###/...#./...#./#..#./.##..",
+    "K": "#...#/#..#./###../#..#./#...#",
+    "L": "#..../#..../#..../#..../#####",
+    "M": "#...#/##.##/#.#.#/#...#/#...#",
+    "N": "#...#/##..#/#.#.#/#..##/#...#",
+    "O": ".###./#...#/#...#/#...#/.###.",
+    "P": "####./#...#/####./#..../#....",
+    "Q": ".###./#...#/#.#.#/#..##/.####",
+    "R": "####./#...#/####./#..#./#...#",
+    "S": ".####/#..../.###./....#/####.",
+    "T": "#####/..#../..#../..#../..#..",
+    "U": "#...#/#...#/#...#/#...#/.###.",
+    "V": "#...#/#...#/#...#/.#.#./..#..",
+    "W": "#...#/#...#/#.#.#/##.##/#...#",
+    "X": "#...#/.#.#./..#../.#.#./#...#",
+    "Y": "#...#/.#.#./..#../..#../..#..",
+    "Z": "#####/...#./..#../.#.../#####",
+    "0": ".###./#..##/#.#.#/##..#/.###.",
+    "1": "..#../.##../..#../..#../.###.",
+    "2": ".###./#...#/...#./..#../#####",
+    "3": "####./....#/..##./....#/####.",
+    "4": "#..#./#..#./#####/...#./...#.",
+    "5": "#####/#..../####./....#/####.",
+    "6": ".###./#..../####./#...#/.###.",
+    "7": "#####/...#./..#../.#.../.#...",
+    "8": ".###./#...#/.###./#...#/.###.",
+    "9": ".###./#...#/.####/....#/.###.",
+    " ": "...../...../...../...../.....",
+    "-": "...../...../#####/...../.....",
+    "_": "...../...../...../...../#####",
+    ".": "...../...../...../..##./..##.",
+}
+BLOCK_FONT = {
+    character: tuple(pattern.split("/"))
+    for character, pattern in BLOCK_FONT_RAW.items()
+}
+
+
+def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
+    """Render a saved board name while retaining CataclysmBBS branding."""
+
+    safe_name = name.strip() or "CataclysmBBS"
+    glyphs = [BLOCK_FONT.get(character, BLOCK_FONT["."]) for character in safe_name.upper()]
+    art_width = max(1, len(glyphs) * 6 - 1)
+    if art_width <= max_width:
+        art = tuple(
+            " ".join(glyph[row].replace("#", "█").replace(".", " ") for glyph in glyphs)
+            for row in range(5)
+        )
+        branding = "CataclysmBBS".center(art_width)
+        return (*art, branding)
+    box_width = max(18, min(max_width, len(safe_name) + 6))
+    inner_width = max(1, box_width - 2)
+    title = clipped(safe_name, inner_width).center(inner_width)
+    return (
+        "┌" + "─" * inner_width + "┐",
+        "│" + " " * inner_width + "│",
+        "│" + title + "│",
+        "│" + " " * inner_width + "│",
+        "└" + "─" * inner_width + "┘",
+        "CataclysmBBS".center(box_width),
+    )
 
 
 def clipped(value: Any, width: int) -> str:
@@ -216,12 +280,13 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
         put(y, 0, "│")
         put(y, width - 1, "│")
     put(height - 1, 0, "└" + "─" * (width - 2) + "┘")
+    board_name = data.get("board", {}).get("banner_name", "CataclysmBBS")
     if width >= 82 and height >= 25:
-        for index, line in enumerate(BIG_LOGO):
+        for index, line in enumerate(render_board_banner(board_name, width - 6)):
             put(1 + index, 3, clipped(line, width - 6))
         cursor = 7
     else:
-        put(1, 3, "CataclysmBBS  ::  THE SIGNAL IS LIVE")
+        put(1, 3, clipped(f"{board_name}  //  CataclysmBBS", width - 6))
         cursor = 3
     profile = data["profile"]
     stats = data["stats"]
@@ -238,7 +303,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
     put(cursor + 2, 3, "CHANNELS")
     y = cursor + 3
     for forum in data["forums"]:
-        unread = f"{forum['unread']} NEW" if forum["unread"] else "CLEAR"
+        unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
         left = f" {forum['icon']} {forum['name']}"
         right = f"{forum['topics']}T {forum['posts']}P  {unread} "
         gap = max(1, width - 4 - len(left) - len(right))
@@ -260,7 +325,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
                 ),
             )
             y += 1
-    admin_item = " [O]perator" if profile.get("role") == "admin" else ""
+    admin_item = " [A]dmin" if profile.get("role") == "admin" else ""
     put(
         height - 2,
         2,
@@ -404,13 +469,13 @@ class App:
             standard = (
                 "[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
                 "[T]heme [H]elp"
-                + (" [O]perator" if is_admin else "")
+                + (" [A]dmin" if is_admin else "")
                 + " [Q]uit"
             )
         else:
             standard = (
                 "M Main I IRC P Mail U Users X Files S Find T Theme H Help"
-                + (" O Admin" if is_admin else "")
+                + (" A Admin" if is_admin else "")
                 + " Q Quit"
             )
         self.add(height - 3, 2, " " * (width - 4), context_attr)
@@ -463,6 +528,9 @@ class App:
             "message": self.draw_message,
             "irc": self.draw_irc,
             "admin": self.draw_admin,
+            "admin_forums": self.draw_admin_forums,
+            "admin_topic": self.draw_admin_topic,
+            "admin_post": self.draw_admin_post,
             "admin_users": self.draw_admin_users,
         }.get(self.view, self.draw_home)()
         self.screen.refresh()
@@ -471,17 +539,22 @@ class App:
         height, width = self.screen.getmaxyx()
         self.border("CataclysmBBS // MAIN NODE")
         cursor = 1
+        board_name = self.home.get("board", {}).get(
+            "banner_name", "CataclysmBBS"
+        )
         if width >= 88 and height >= 28:
-            for index, line in enumerate(BIG_LOGO):
+            logo = render_board_banner(board_name, width - 6)
+            for index, line in enumerate(logo):
                 self.add(cursor + index, 3, line, self.bright)
-            now = dt.datetime.now().astimezone()
-            self.add(2, width - 29, "╭─ SYSTEM CLOCK ─────────╮", self.accent)
-            self.add(3, width - 29, f"│ {now:%Y-%m-%d  %H:%M:%S} │", self.primary)
-            self.add(4, width - 29, "╰────────────────────────╯", self.accent)
+            if max(len(line) for line in logo) <= width - 36:
+                now = dt.datetime.now().astimezone()
+                self.add(2, width - 29, "╭─ SYSTEM CLOCK ─────────╮", self.accent)
+                self.add(3, width - 29, f"│ {now:%Y-%m-%d  %H:%M:%S} │", self.primary)
+                self.add(4, width - 29, "╰────────────────────────╯", self.accent)
             cursor += 6
         else:
-            self.add(cursor, 3, "CataclysmBBS", self.bright | curses.A_BOLD)
-            self.add(cursor, 15, "THE SIGNAL IS LIVE", self.accent)
+            compact = clipped(f"{board_name}  //  CataclysmBBS", width - 6)
+            self.add(cursor, 3, compact, self.bright | curses.A_BOLD)
             cursor += 2
         profile = self.home.get("profile", {})
         stats = self.home.get("stats", {})
@@ -503,7 +576,7 @@ class App:
             is_selected = index == self.selected
             attr = self.selected_attr if is_selected else self.primary
             marker = "▶" if is_selected else " "
-            unread = f"{forum['unread']} NEW" if forum["unread"] else "CLEAR"
+            unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
             counts = f"{forum['topics']:>3} TOPICS  {forum['posts']:>4} POSTS  {unread:>7}"
             if width >= 86:
                 name_width = 28
@@ -599,7 +672,7 @@ class App:
         for line_number, (text, attr) in enumerate(all_lines[offset : offset + available]):
             self.add(4 + line_number, 4, clipped(text, card_width), attr, card_width)
         self.status(
-            "[↑↓] Select post  [R]eply  [A]ttach  [V]iew image  "
+            "[↑↓] Select post  [R]eply  [F]ile  [V]iew image  "
             "[D]ownload  [B]ack"
         )
 
@@ -690,8 +763,8 @@ class App:
                 width - 4,
             )
         self.status(
-            "[Space] Select  [G]lob  [U]pload  [D]ownload  "
-            "[V]iew  [A]ppearance  [R]efresh  [B]ack"
+            "[Space] Select  [F]ilter  [U]pload  [D]ownload  "
+            "[V]iew  [G]raphics  [R]efresh  [B]ack"
         )
 
     def draw_directory(self) -> None:
@@ -699,7 +772,7 @@ class App:
         self.border("USER DIRECTORY")
         users = self.data.get("users", [])
         self.selected = min(self.selected, max(0, len(users) - 1))
-        self.add(2, 3, f"{len(users)} REGISTERED OPERATORS", self.accent)
+        self.add(2, 3, f"{len(users)} REGISTERED USERS", self.accent)
         if width >= 78:
             self.add(4, 3, "  HANDLE                    ROLE        TOPICS  POSTS   LAST SIGNAL", self.accent)
         visible = max(1, height - 8)
@@ -778,13 +851,17 @@ class App:
         height, width = self.screen.getmaxyx()
         self.border("ADMIN CONTROL // RESTRICTED")
         self.add(2, 3, "SIGNED IN AS BOARD ADMINISTRATOR", self.accent)
-        self.add(
-            3,
-            3,
-            "Destructive actions require typed confirmation and are audit logged.",
-            self.primary,
-        )
-        y = 6
+        if height >= 18:
+            self.add(
+                3,
+                3,
+                clipped(
+                    "Destructive actions require typed confirmation and are audit logged.",
+                    width - 6,
+                ),
+                self.primary,
+            )
+        y = 5
         context_view = self.admin_return[0] if self.admin_return else "home"
         context_data = self.admin_return[1] if self.admin_return else {}
         context_selected = self.admin_return[2] if self.admin_return else 0
@@ -792,9 +869,17 @@ class App:
             topic = context_data.get("topic", {})
             posts = context_data.get("posts", [])
             post = posts[context_selected] if posts and context_selected < len(posts) else {}
-            self.add(y, 3, clipped(f"CURRENT TOPIC: #{topic.get('id')} {topic.get('title', '')}", width - 6), self.primary)
-            self.add(y + 1, 3, clipped(f"SELECTED POST: #{post.get('id')} BY @{post.get('author', '')}", width - 6), self.primary)
-            y += 3
+            self.add(
+                y,
+                3,
+                clipped(
+                    f"TOPIC #{topic.get('id')} {topic.get('title', '')} // "
+                    f"POST #{post.get('id')} @{post.get('author', '')}",
+                    width - 6,
+                ),
+                self.primary,
+            )
+            y += 2
         elif context_view == "forum":
             topics = context_data.get("topics", [])
             topic = topics[context_selected] if topics and context_selected < len(topics) else {}
@@ -804,18 +889,145 @@ class App:
             self.add(y, 3, "No topic or post is selected in the current context.", self.primary)
             y += 2
         options = [
+            ("[F]orum categories", "Add, rename, reorder, or delete top-level forums"),
+            ("[B]anner identity", "Change the large board name and ASCII art"),
             ("[U]ser management", "Add, modify, suspend, or delete members"),
             ("[V]iew board status", "Current users, topics, posts, files, and mail"),
         ]
         if context_view in {"forum", "topic"}:
-            options.insert(0, ("[D]elete selected topic", "Removes its posts and attachments"))
+            options.insert(
+                1,
+                ("[T]opic management", "Add, rename, move, or delete topics"),
+            )
         if context_view == "topic":
-            options.insert(1, ("[R]emove selected post", "Opening posts require topic deletion"))
+            options.insert(
+                2,
+                ("[P]ost management", "Add, edit, move, or delete forum posts"),
+            )
+        detailed = width >= 76 and height >= 22
         for label, description in options:
             self.add(y, 5, label, self.accent)
-            self.add(y, 34, clipped(description, max(8, width - 38)), self.primary)
-            y += 2
-        self.status("[D]elete topic  [R]emove post  [U]sers  [V]iew status  [B]ack")
+            if detailed:
+                self.add(y, 34, clipped(description, max(8, width - 38)), self.primary)
+            y += 2 if detailed else 1
+        footer = "[F]orums"
+        if context_view in {"forum", "topic"}:
+            footer += "  [T]opics"
+        if context_view == "topic":
+            footer += "  [P]osts"
+        self.status(footer + "  [B]anner  [U]sers  [V]iew  [M]ain")
+
+    def draw_admin_forums(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN // FORUM CATEGORIES")
+        forums = self.data.get("forums", [])
+        self.selected = min(self.selected, max(0, len(forums) - 1))
+        self.add(
+            2,
+            3,
+            "TOP-LEVEL ORDER // DELETING A FORUM ALSO DELETES ITS TOPICS AND POSTS",
+            self.accent,
+        )
+        visible = max(1, height - 8)
+        start = max(0, min(self.selected - visible // 2, len(forums) - visible))
+        for row, forum in enumerate(forums[start : start + visible]):
+            index = start + row
+            attr = self.selected_attr if index == self.selected else self.primary
+            marker = "▶" if index == self.selected else " "
+            right = f"{forum['topics']:>3} TOPICS  {forum['posts']:>4} POSTS"
+            left_width = max(10, width - len(right) - 8)
+            left = clipped(
+                f"{marker} {forum.get('icon', '◆')} {forum['name']}",
+                left_width,
+            )
+            self.add(
+                4 + row,
+                2,
+                f" {left.ljust(left_width)} {right} ".ljust(width - 4),
+                attr,
+                width - 4,
+            )
+        self.status(
+            "[↑↓] Select  [N]ew  [R]ename  [M]ove  [D]elete  [B]ack"
+        )
+
+    def draw_admin_topic(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN // TOPIC MANAGEMENT")
+        selected = self._admin_selected_topic()
+        if selected:
+            topic_id, title, forum_id = selected
+            self.add(
+                2,
+                3,
+                clipped(f"SELECTED TOPIC #{topic_id}: {title}", width - 6),
+                self.accent,
+            )
+            self.add(3, 3, f"CURRENT FORUM ID: {forum_id}", self.primary)
+        else:
+            self.add(2, 3, "NO TOPIC IS SELECTED", self.accent)
+        options = [
+            ("[A]dd topic", "Create a new topic in the current forum"),
+            ("[R]ename topic", "Change the selected topic title"),
+            ("[M]ove topic", "Move the selected topic to another forum"),
+            ("[D]elete topic", "Delete the topic, posts, and attachments"),
+        ]
+        detailed = width >= 70 and height >= 18
+        for row, (label, description) in enumerate(options):
+            option_y = 5 + row * (2 if detailed else 1)
+            self.add(option_y, 5, label, self.accent)
+            if detailed:
+                self.add(
+                    option_y,
+                    28,
+                    clipped(description, max(8, width - 32)),
+                    self.primary,
+                )
+        self.status("[A]dd  [R]ename  [M]ove  [D]elete  [B]ack")
+
+    def draw_admin_post(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN // POST MANAGEMENT")
+        post = self._admin_selected_post()
+        topic = (
+            self.admin_return[1].get("topic", {}) if self.admin_return else {}
+        )
+        if post:
+            self.add(
+                2,
+                3,
+                clipped(
+                    f"SELECTED POST #{post['id']} BY @{post['author']}",
+                    width - 6,
+                ),
+                self.accent,
+            )
+            self.add(
+                3,
+                3,
+                clipped(f"IN TOPIC #{topic.get('id')}: {topic.get('title', '')}", width - 6),
+                self.primary,
+            )
+        else:
+            self.add(2, 3, "NO POST IS SELECTED", self.accent)
+        options = [
+            ("[A]dd post", "Add a new post to the current topic"),
+            ("[E]dit post", "Replace the selected post body"),
+            ("[M]ove post", "Move a non-opening post to another topic"),
+            ("[D]elete post", "Delete a non-opening post and its attachments"),
+        ]
+        detailed = width >= 70 and height >= 18
+        for row, (label, description) in enumerate(options):
+            option_y = 5 + row * (2 if detailed else 1)
+            self.add(option_y, 5, label, self.accent)
+            if detailed:
+                self.add(
+                    option_y,
+                    28,
+                    clipped(description, max(8, width - 32)),
+                    self.primary,
+                )
+        self.status("[A]dd  [E]dit  [M]ove  [D]elete  [B]ack")
 
     def draw_admin_users(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -921,14 +1133,14 @@ class App:
                 self.screen.move(input_y, min(width - 2, 3 + len(prompt) + len(shown)))
             except curses.error:
                 pass
-            self.status("[Enter] Send line  [Esc] Letter menu  /list lists channels")
+            self.status("[Enter] Send line  [Esc] Letter menu")
         else:
             try:
                 curses.curs_set(0)
             except curses.error:
                 pass
             self.status(
-                "[C]hat  [J]oin  [L]ist  [S]ettings  [R]efresh  "
+                "[C]hat  [L]ist  [S]ettings  [R]efresh  "
                 "[↑↓] Scroll  [B]ack  [M]ain"
             )
 
@@ -1051,8 +1263,6 @@ class App:
         if pressed == "c":
             self.irc_input_mode = True
             self.irc_scroll = 0
-        elif pressed == "j":
-            self.irc_join_menu()
         elif pressed == "l":
             self.show_irc_channel_list()
         elif pressed == "s":
@@ -1079,18 +1289,13 @@ class App:
         if value.startswith("/"):
             command, _, argument = value.partition(" ")
             command = command.lower()
-            if command == "/list":
-                self.irc_input = ""
-                self.irc_input_mode = False
-                self.show_irc_channel_list()
-                return
             if command == "/join":
                 self.irc_input = ""
                 self.irc_input_mode = False
                 if argument.strip():
                     self._join_irc_channel(argument)
                 else:
-                    self.irc_join_menu()
+                    self.show_irc_channel_list()
                 return
             if command == "/settings":
                 self.irc_input = ""
@@ -1141,30 +1346,6 @@ class App:
         except ClientError as exc:
             self.set_message(f"JOIN FAILED: {exc}", True)
 
-    def irc_join_menu(self) -> None:
-        self.refresh_irc(force=True)
-        channels = self.irc_data.get("channels", [])
-        choices = [
-            f"#{item['name']}  ({item.get('members', 0)} online)  "
-            f"{clipped(item.get('topic', ''), 64)}"
-            for item in channels
-        ]
-        choices.append("[N]ame another channel")
-        selection = self.choose_from("JOIN IRC CHANNEL", choices)
-        if selection is None:
-            return
-        if selection == len(channels):
-            channel = self.prompt_line(
-                "JOIN IRC CHANNEL",
-                "CHANNEL NAME (# optional):",
-                33,
-                accept_label="Join",
-            )
-            if channel:
-                self._join_irc_channel(channel)
-        else:
-            self._join_irc_channel(str(channels[selection]["name"]))
-
     def show_irc_channel_list(self) -> None:
         self.refresh_irc(force=True, audit_action="list")
         channels = self.irc_data.get("channels", [])
@@ -1174,7 +1355,11 @@ class App:
             for item in channels
         ]
         choices.append("[B]ack")
-        self.choose_from(f"IRC CHANNELS // {len(channels)} LISTED", choices)
+        selection = self.choose_from(
+            f"IRC CHANNELS // ENTER SELECTS", choices
+        )
+        if selection is not None and selection < len(channels):
+            self._join_irc_channel(str(channels[selection]["name"]))
 
     def _save_irc_settings(self, settings: dict[str, Any]) -> bool:
         try:
@@ -1234,7 +1419,6 @@ class App:
         self.choose_from(
             "IRC COMMANDS",
             [
-                "/list              list available channels",
                 "/join #channel     join or create a channel",
                 "/me action         send an action line",
                 "/clear             clear this session's display",
@@ -1247,25 +1431,25 @@ class App:
 
     def draw_help(self) -> None:
         height, width = self.screen.getmaxyx()
-        self.border("OPERATOR MANUAL")
+        self.border("CATACLYSMBBS MANUAL")
         lines = [
             ("MOVEMENT", "↑/↓ or j/k selects; Enter opens; b returns."),
             ("POSTING", "n starts a topic; r replies to the selected post."),
             ("EDITOR", "Esc opens the letter menu: Save, Continue, or Discard."),
             ("UPLOAD", "From your post press x, then u for an absolute path or wildcard."),
-            ("DOWNLOAD", "In Xfer use Space or g to select files, then d to export them."),
+            ("DOWNLOAD", "In Xfer use Space or f to select files, then d to export them."),
             ("SFTP", "Move bytes from your computer in a second terminal with: sftp pi"),
-            ("MEDIA", "Press v on an image; a selects text, Kitty, iTerm2, or Sixel mode."),
+            ("MEDIA", "Press v on an image; g selects text, Kitty, iTerm2, or Sixel mode."),
             ("SEARCH", "Press / from the main, forum, or search screen."),
             (
                 "IRC",
-                "Press i for live chat. Use c to type, /list for channels, "
-                "j to join, and s for settings.",
+                "Press i for live chat. Use c to type, l to select a channel, "
+                "and s for settings.",
             ),
             ("PRIVATE", "Press p for private mail; n composes; r replies."),
             ("USERS", "Press u for the member directory; Enter sends private mail."),
             ("THEMES", "Press t for Neon, Amber, Cyan, Synthwave, Ice, or Red."),
-            ("ADMIN", "Administrators press o for topic, post, and user controls."),
+            ("ADMIN", "Administrators press a for topic, post, and user controls."),
             ("SECURITY", "Your SSH/OS identity is your board identity. Never share a key."),
             ("TERMINAL", "Resize at any time; CataclysmBBS redraws to the current window."),
             ("VERSION", f"CataclysmBBS {__version__}"),
@@ -1297,13 +1481,26 @@ class App:
         if self.view == "admin":
             self.handle_admin_key(key)
             return
+        if self.view == "admin_forums":
+            self.handle_admin_forums_key(key)
+            return
+        if self.view == "admin_topic":
+            self.handle_admin_topic_key(key)
+            return
+        if self.view == "admin_post":
+            self.handle_admin_post_key(key)
+            return
         if self.view == "admin_users":
             self.handle_admin_users_key(key)
             return
         if self.view == "files":
             self.handle_transfer_key(key)
             return
-        if isinstance(key, str) and key.lower() == "o":
+        if (
+            isinstance(key, str)
+            and key.lower() == "a"
+            and self.home.get("profile", {}).get("role") == "admin"
+        ):
             self.open_admin()
             return
         if isinstance(key, str) and key.lower() == "m":
@@ -1360,7 +1557,7 @@ class App:
             self.reply()
         elif isinstance(key, str) and key.lower() == "r" and self.view == "message":
             self.reply_message()
-        elif isinstance(key, str) and key.lower() == "a" and self.view == "topic":
+        elif isinstance(key, str) and key.lower() == "f" and self.view == "topic":
             self.attach()
         elif isinstance(key, str) and key.lower() == "d" and self.view == "topic":
             self.download_attachment()
@@ -1382,6 +1579,8 @@ class App:
             return max(0, len(self.data.get("messages", [])) - 1)
         if self.view == "admin_users":
             return max(0, len(self.data.get("users", [])) - 1)
+        if self.view == "admin_forums":
+            return max(0, len(self.data.get("forums", [])) - 1)
         if self.view == "files":
             return max(0, len(self.data.get("attachments", [])) - 1)
         return 0
@@ -1429,8 +1628,30 @@ class App:
         try:
             if self.view == "topic":
                 if self.topic_return is not None:
-                    self.view, self.data, self.selected = self.topic_return
+                    return_view, return_data, return_selected = self.topic_return
                     self.topic_return = None
+                    if return_view == "forum":
+                        topic_id = int(self.data["topic"]["id"])
+                        forum_id = int(self.data["topic"]["forum_id"])
+                        self.data = self.client.call("forum", forum_id=forum_id)
+                        self.view = "forum"
+                        self.selected = next(
+                            (
+                                index
+                                for index, topic in enumerate(
+                                    self.data.get("topics", [])
+                                )
+                                if int(topic["id"]) == topic_id
+                            ),
+                            min(
+                                return_selected,
+                                max(0, len(self.data.get("topics", [])) - 1),
+                            ),
+                        )
+                    else:
+                        self.view = return_view
+                        self.data = return_data
+                        self.selected = return_selected
                 else:
                     self.open_forum(self.data["topic"]["forum_id"])
             elif self.view == "forum":
@@ -1585,6 +1806,7 @@ class App:
         submit_label: str = "Save",
         submit_key: str = "S",
         required_title: str = "MESSAGE BODY REQUIRED",
+        initial: str = "",
     ) -> str | None:
         height, width = self.screen.getmaxyx()
         box_height = max(10, height - 6)
@@ -1603,7 +1825,39 @@ class App:
         edit = win.derwin(box_height - 4, box_width - 4, 2, 2)
         edit.attrset(self.primary)
         edit.erase()
-        edit.move(0, 0)
+        cursor_y = 0
+        cursor_x = 0
+        edit_height, edit_width = edit.getmaxyx()
+        normalized_initial = initial.replace("\t", "    ")
+        loaded_characters = 0
+        for character in normalized_initial:
+            if character == "\n":
+                cursor_y += 1
+                cursor_x = 0
+            else:
+                if cursor_y >= edit_height:
+                    break
+                try:
+                    edit.addch(cursor_y, cursor_x, character)
+                except curses.error:
+                    break
+                cursor_x += 1
+                if cursor_x >= edit_width:
+                    cursor_y += 1
+                    cursor_x = 0
+            loaded_characters += 1
+            if cursor_y >= edit_height:
+                break
+        if loaded_characters < len(normalized_initial):
+            self.set_message(
+                "EXISTING CONTENT DOES NOT FIT THE EDITOR; ENLARGE THE TERMINAL",
+                True,
+            )
+            return None
+        edit.move(
+            min(cursor_y, edit_height - 1),
+            min(cursor_x, edit_width - 1),
+        )
         requested_action = "continue"
 
         def validator(key: int) -> int:
@@ -2160,7 +2414,7 @@ class App:
         pressed = key.lower()
         if pressed == "b":
             self.return_from_transfers()
-        elif pressed == "g":
+        elif pressed == "f":
             self.transfer_glob_select()
         elif pressed == "u":
             self.transfer_upload_paths()
@@ -2168,7 +2422,7 @@ class App:
             self.transfer_download_selected()
         elif pressed == "v" and attachments:
             self.view_attachment(attachments[self.selected])
-        elif pressed == "a":
+        elif pressed == "g":
             self.choose_image_mode()
         elif pressed == "i":
             self.open_irc()
@@ -2188,7 +2442,10 @@ class App:
         elif pressed == "h":
             self.previous_view = "files"
             self.view = "help"
-        elif pressed == "o":
+        elif (
+            pressed == "a"
+            and self.home.get("profile", {}).get("role") == "admin"
+        ):
             self.open_admin()
 
     def _home_confined_path(self, raw_path: str) -> Path:
@@ -2418,7 +2675,13 @@ class App:
         if self.home.get("profile", {}).get("role") != "admin":
             self.set_message("ADMINISTRATOR ACCESS REQUIRED", True)
             return
-        if self.view not in {"admin", "admin_users"}:
+        if self.view not in {
+            "admin",
+            "admin_forums",
+            "admin_topic",
+            "admin_post",
+            "admin_users",
+        }:
             self.admin_return = (self.view, self.data, self.selected)
         self.view = "admin"
         self.data = {}
@@ -2437,12 +2700,24 @@ class App:
         if not isinstance(key, str):
             return
         pressed = key.lower()
-        if pressed == "b":
-            self.return_from_admin()
-        elif pressed == "d":
-            self.admin_delete_topic()
-        elif pressed == "r":
-            self.admin_delete_post()
+        if pressed == "f":
+            self.open_admin_forums()
+        elif pressed == "b":
+            self.admin_set_banner()
+        elif pressed == "t":
+            if self._admin_selected_topic() is None:
+                self.set_message("OPEN OR SELECT A TOPIC FIRST", True)
+            else:
+                self.view = "admin_topic"
+                self.data = {}
+                self.selected = 0
+        elif pressed == "p":
+            if self._admin_selected_post() is None:
+                self.set_message("OPEN A TOPIC AND SELECT A POST FIRST", True)
+            else:
+                self.view = "admin_post"
+                self.data = {}
+                self.selected = 0
         elif pressed == "u":
             self.open_admin_users()
         elif pressed == "v":
@@ -2451,19 +2726,64 @@ class App:
             self.refresh_home()
             self.view = "home"
             self.selected = 0
-        elif pressed == "p":
-            self.open_messages("inbox")
-        elif pressed == "x":
-            self.open_transfers()
-        elif pressed == "s":
-            self.search()
-        elif pressed == "t":
-            self.choose_theme()
-        elif pressed == "h":
-            self.previous_view = "admin"
-            self.view = "help"
-        elif pressed == "i":
-            self.open_irc()
+            self.admin_return = None
+
+    def handle_admin_forums_key(self, key: Any) -> None:
+        if key in (curses.KEY_DOWN, "j", "J"):
+            self.selected = min(self.selected + 1, self.max_selection())
+            return
+        if key in (curses.KEY_UP, "k", "K"):
+            self.selected = max(0, self.selected - 1)
+            return
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "n":
+            self.admin_add_forum()
+        elif pressed == "r":
+            self.admin_rename_forum()
+        elif pressed == "m":
+            self.admin_move_forum()
+        elif pressed == "d":
+            self.admin_delete_forum()
+        elif pressed == "b":
+            self.view = "admin"
+            self.data = {}
+            self.selected = 0
+
+    def handle_admin_topic_key(self, key: Any) -> None:
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "a":
+            self.admin_add_topic()
+        elif pressed == "r":
+            self.admin_rename_topic()
+        elif pressed == "m":
+            self.admin_move_topic()
+        elif pressed == "d":
+            self.admin_delete_topic()
+        elif pressed == "b":
+            self.view = "admin"
+            self.data = {}
+            self.selected = 0
+
+    def handle_admin_post_key(self, key: Any) -> None:
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "a":
+            self.admin_add_post()
+        elif pressed == "e":
+            self.admin_edit_post()
+        elif pressed == "m":
+            self.admin_move_post()
+        elif pressed == "d":
+            self.admin_delete_post()
+        elif pressed == "b":
+            self.view = "admin"
+            self.data = {}
+            self.selected = 0
 
     def handle_admin_users_key(self, key: Any) -> None:
         if key in (curses.KEY_DOWN, "j", "J"):
@@ -2514,6 +2834,171 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
+    def open_admin_forums(self, selected_forum_id: int | None = None) -> None:
+        try:
+            self.data = self.client.call("admin_forums")
+            self.view = "admin_forums"
+            forums = self.data.get("forums", [])
+            if selected_forum_id is None:
+                self.selected = min(self.selected, max(0, len(forums) - 1))
+            else:
+                self.selected = next(
+                    (
+                        index
+                        for index, forum in enumerate(forums)
+                        if int(forum["id"]) == selected_forum_id
+                    ),
+                    0,
+                )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_set_banner(self) -> None:
+        current = self.home.get("board", {}).get("banner_name", "CataclysmBBS")
+        banner_name = self.prompt_line(
+            "BOARD IDENTITY",
+            "LARGE BANNER NAME (1-24 CHARACTERS):",
+            24,
+            initial=current,
+        )
+        if not banner_name:
+            return
+        try:
+            result = self.client.call(
+                "admin_set_banner",
+                banner_name=banner_name,
+            )
+            self.refresh_home()
+            self.set_message(
+                f"BOARD BANNER CHANGED TO {result['banner_name']}; "
+                "CATACLYSMBBS BRANDING RETAINED"
+            )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def _selected_admin_forum(self) -> dict[str, Any] | None:
+        forums = self.data.get("forums", [])
+        if not forums or self.selected >= len(forums):
+            return None
+        return forums[self.selected]
+
+    def admin_add_forum(self) -> None:
+        name = self.prompt_line("NEW FORUM", "NAME:", 60)
+        if not name:
+            return
+        description = self.prompt_line(
+            "NEW FORUM",
+            "DESCRIPTION:",
+            200,
+        )
+        if not description:
+            return
+        icon = self.prompt_line(
+            "NEW FORUM",
+            "ICON (1-4 CHARACTERS):",
+            4,
+            initial="◆",
+        )
+        if not icon:
+            return
+        try:
+            result = self.client.call(
+                "admin_create_forum",
+                name=name,
+                description=description,
+                icon=icon,
+            )
+            self.open_admin_forums(int(result["forum_id"]))
+            self.refresh_home()
+            self.set_message(f"CREATED FORUM: {result['name']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_rename_forum(self) -> None:
+        forum = self._selected_admin_forum()
+        if forum is None:
+            self.set_message("NO FORUM SELECTED", True)
+            return
+        name = self.prompt_line(
+            "RENAME FORUM",
+            f"NEW NAME FOR #{forum['id']}:",
+            60,
+            initial=forum["name"],
+        )
+        if not name:
+            return
+        try:
+            self.client.call(
+                "admin_rename_forum",
+                forum_id=forum["id"],
+                name=name,
+            )
+            self.open_admin_forums(int(forum["id"]))
+            self.refresh_home()
+            self.set_message(f"RENAMED FORUM #{forum['id']} TO {name}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_move_forum(self) -> None:
+        forum = self._selected_admin_forum()
+        if forum is None:
+            self.set_message("NO FORUM SELECTED", True)
+            return
+        choice = self.choose_from(
+            f"MOVE {forum['name']}",
+            ["[U]p one position", "[D]own one position"],
+        )
+        if choice is None:
+            return
+        direction = "up" if choice == 0 else "down"
+        try:
+            self.client.call(
+                "admin_move_forum",
+                forum_id=forum["id"],
+                direction=direction,
+            )
+            self.open_admin_forums(int(forum["id"]))
+            self.refresh_home()
+            self.set_message(f"MOVED {forum['name']} {direction.upper()}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_delete_forum(self) -> None:
+        forum = self._selected_admin_forum()
+        if forum is None:
+            self.set_message("NO FORUM SELECTED", True)
+            return
+        confirmation = self.prompt_line(
+            "DELETE FORUM",
+            (
+                f"{forum['topics']} TOPICS / {forum['posts']} POSTS. "
+                f"TYPE DELETE {forum['id']}:"
+            ),
+            24,
+        )
+        if confirmation != f"DELETE {forum['id']}":
+            self.set_message("FORUM DELETION CANCELLED", True)
+            return
+        try:
+            result = self.client.call(
+                "admin_delete_forum",
+                forum_id=forum["id"],
+            )
+            self.open_admin_forums()
+            self.refresh_home()
+            self.set_message(
+                f"DELETED {result['name']}: "
+                f"{result['topics']} TOPICS / {result['posts']} POSTS"
+            )
+            if result.get("orphaned_files"):
+                self.set_message(
+                    f"FORUM DELETED; {result['orphaned_files']} FILES "
+                    "NEED MANUAL CLEANUP",
+                    True,
+                )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
     def admin_board_status(self) -> None:
         self.refresh_home()
         stats = self.home.get("stats", {})
@@ -2529,6 +3014,18 @@ class App:
             ],
         )
 
+    def _admin_context_forum_id(self) -> int | None:
+        if not self.admin_return:
+            return None
+        context_view, context_data, _context_selected = self.admin_return
+        if context_view == "topic":
+            topic = context_data.get("topic", {})
+            return int(topic["forum_id"]) if topic.get("forum_id") else None
+        if context_view == "forum":
+            forum = context_data.get("forum", {})
+            return int(forum["id"]) if forum.get("id") else None
+        return None
+
     def _admin_selected_topic(self) -> tuple[int, str, int] | None:
         if not self.admin_return:
             return None
@@ -2542,6 +3039,226 @@ class App:
                 topic = topics[context_selected]
                 return int(topic["id"]), topic["title"], int(context_data["forum"]["id"])
         return None
+
+    def _admin_selected_post(self) -> dict[str, Any] | None:
+        if not self.admin_return or self.admin_return[0] != "topic":
+            return None
+        _view, context_data, context_selected = self.admin_return
+        posts = context_data.get("posts", [])
+        if not posts or context_selected >= len(posts):
+            return None
+        return posts[context_selected]
+
+    def admin_add_topic(self) -> None:
+        forum_id = self._admin_context_forum_id()
+        if forum_id is None:
+            self.set_message("OPEN A FORUM OR TOPIC FIRST", True)
+            return
+        title = self.prompt_line(
+            "ADMIN // NEW TOPIC",
+            "SUBJECT:",
+            120,
+            accept_label="Write message",
+        )
+        if not title:
+            return
+        body = self.editor(f"ADMIN COMPOSE // {title}")
+        if not body:
+            return
+        try:
+            result = self.client.call(
+                "new_topic",
+                forum_id=forum_id,
+                title=title,
+                body=body,
+            )
+            self.admin_return = None
+            self.open_topic(int(result["topic_id"]))
+            self.refresh_home()
+            self.set_message(f"CREATED TOPIC #{result['topic_id']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_rename_topic(self) -> None:
+        selected = self._admin_selected_topic()
+        if selected is None:
+            self.set_message("OPEN OR SELECT A TOPIC FIRST", True)
+            return
+        topic_id, title, _forum_id = selected
+        new_title = self.prompt_line(
+            "RENAME TOPIC",
+            f"NEW TITLE FOR #{topic_id}:",
+            120,
+            initial=title,
+        )
+        if not new_title:
+            return
+        try:
+            self.client.call(
+                "admin_rename_topic",
+                topic_id=topic_id,
+                title=new_title,
+            )
+            self.admin_return = None
+            self.open_topic(topic_id)
+            self.refresh_home()
+            self.set_message(f"RENAMED TOPIC #{topic_id}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_move_topic(self) -> None:
+        selected = self._admin_selected_topic()
+        if selected is None:
+            self.set_message("OPEN OR SELECT A TOPIC FIRST", True)
+            return
+        topic_id, title, forum_id = selected
+        try:
+            forums = self.client.call("admin_forums").get("forums", [])
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+            return
+        targets = [forum for forum in forums if int(forum["id"]) != forum_id]
+        if not targets:
+            self.set_message("CREATE ANOTHER FORUM BEFORE MOVING THIS TOPIC", True)
+            return
+        choice = self.choose_from(
+            f"MOVE TOPIC #{topic_id}",
+            [
+                f"{forum.get('icon', '◆')} {forum['name']} "
+                f"({forum['topics']} topics)"
+                for forum in targets
+            ],
+        )
+        if choice is None:
+            return
+        target = targets[choice]
+        try:
+            self.client.call(
+                "admin_move_topic",
+                topic_id=topic_id,
+                target_forum_id=target["id"],
+            )
+            self.admin_return = None
+            self.open_topic(topic_id)
+            self.refresh_home()
+            self.set_message(f"MOVED {clipped(title, 36)} TO {target['name']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_add_post(self) -> None:
+        selected = self._admin_selected_topic()
+        if selected is None:
+            self.set_message("OPEN A TOPIC FIRST", True)
+            return
+        topic_id, title, _forum_id = selected
+        body = self.editor(f"ADMIN POST // {title}")
+        if not body:
+            return
+        try:
+            result = self.client.call("reply", topic_id=topic_id, body=body)
+            self.admin_return = None
+            self.open_topic(topic_id)
+            self.selected = next(
+                (
+                    index
+                    for index, post in enumerate(self.data.get("posts", []))
+                    if int(post["id"]) == int(result["post_id"])
+                ),
+                max(0, len(self.data.get("posts", [])) - 1),
+            )
+            self.refresh_home()
+            self.set_message(f"ADDED POST #{result['post_id']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_edit_post(self) -> None:
+        post = self._admin_selected_post()
+        selected_topic = self._admin_selected_topic()
+        if post is None or selected_topic is None:
+            self.set_message("OPEN A TOPIC AND SELECT A POST FIRST", True)
+            return
+        topic_id, _title, _forum_id = selected_topic
+        body = self.editor(
+            f"EDIT POST #{post['id']} BY @{post['author']}",
+            initial=post["body"],
+        )
+        if not body:
+            return
+        try:
+            self.client.call(
+                "admin_edit_post",
+                post_id=post["id"],
+                body=body,
+            )
+            self.admin_return = None
+            self.open_topic(topic_id)
+            self.selected = next(
+                (
+                    index
+                    for index, item in enumerate(self.data.get("posts", []))
+                    if int(item["id"]) == int(post["id"])
+                ),
+                0,
+            )
+            self.refresh_home()
+            self.set_message(f"EDITED POST #{post['id']}")
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+
+    def admin_move_post(self) -> None:
+        post = self._admin_selected_post()
+        selected_topic = self._admin_selected_topic()
+        if post is None or selected_topic is None:
+            self.set_message("OPEN A TOPIC AND SELECT A POST FIRST", True)
+            return
+        source_topic_id, _title, _forum_id = selected_topic
+        try:
+            forums = self.client.call("admin_forums").get("forums", [])
+        except ClientError as exc:
+            self.set_message(str(exc), True)
+            return
+        targets: list[tuple[dict[str, Any], dict[str, Any]]] = [
+            (forum, topic)
+            for forum in forums
+            for topic in forum.get("topic_list", [])
+            if int(topic["id"]) != source_topic_id
+        ]
+        if not targets:
+            self.set_message("CREATE ANOTHER TOPIC BEFORE MOVING THIS POST", True)
+            return
+        choice = self.choose_from(
+            f"MOVE POST #{post['id']}",
+            [
+                f"{forum['name']} // #{topic['id']} {topic['title']}"
+                for forum, topic in targets
+            ],
+        )
+        if choice is None:
+            return
+        target_forum, target_topic = targets[choice]
+        try:
+            self.client.call(
+                "admin_move_post",
+                post_id=post["id"],
+                target_topic_id=target_topic["id"],
+            )
+            self.admin_return = None
+            self.open_topic(int(target_topic["id"]))
+            self.selected = next(
+                (
+                    index
+                    for index, item in enumerate(self.data.get("posts", []))
+                    if int(item["id"]) == int(post["id"])
+                ),
+                0,
+            )
+            self.refresh_home()
+            self.set_message(
+                f"MOVED POST #{post['id']} TO "
+                f"{target_forum['name']} / {target_topic['title']}"
+            )
+        except ClientError as exc:
+            self.set_message(str(exc), True)
 
     def admin_delete_topic(self) -> None:
         selected = self._admin_selected_topic()
@@ -2691,7 +3408,7 @@ class App:
             return
         role_choice = self.choose_from(
             "USER ROLE",
-            ["[M]ember", "[O]perator / moderator", "[A]dministrator"],
+            ["[M]ember", "[D]iscussion moderator", "[A]dministrator"],
         )
         if role_choice is None:
             return
