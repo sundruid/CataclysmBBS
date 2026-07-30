@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS posts (
     author TEXT NOT NULL REFERENCES users(username),
     body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 12000),
     parent_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+    is_opening INTEGER NOT NULL DEFAULT 0 CHECK(is_opening IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     edited_at TEXT
 );
@@ -95,6 +96,11 @@ CREATE TABLE IF NOT EXISTS blocked_users (
     blocked_by TEXT NOT NULL,
     reason TEXT NOT NULL,
     blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS board_settings (
+    key TEXT PRIMARY KEY CHECK(length(key) BETWEEN 1 AND 64),
+    value TEXT NOT NULL CHECK(length(value) BETWEEN 1 AND 1000)
 );
 
 CREATE TABLE IF NOT EXISTS irc_channels (
@@ -206,6 +212,35 @@ def initialize(path: str | Path) -> None:
             )
         if "active" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        post_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(posts)")
+        }
+        if "is_opening" not in post_columns:
+            conn.execute(
+                "ALTER TABLE posts ADD COLUMN is_opening "
+                "INTEGER NOT NULL DEFAULT 0 CHECK(is_opening IN (0, 1))"
+            )
+        conn.execute(
+            """
+            UPDATE posts
+               SET is_opening = 1
+             WHERE id IN (
+                 SELECT MIN(id) FROM posts GROUP BY topic_id
+             )
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM posts marked
+                    WHERE marked.topic_id = posts.topic_id
+                      AND marked.is_opening = 1
+               )
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS one_opening_post_per_topic
+                ON posts(topic_id) WHERE is_opening = 1
+            """
+        )
         conn.execute(
             """
             INSERT OR IGNORE INTO users(
@@ -226,6 +261,12 @@ def initialize(path: str | Path) -> None:
             VALUES (?, ?)
             """,
             DEFAULT_IRC_CHANNELS,
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO board_settings(key, value)
+            VALUES ('banner_name', 'CataclysmBBS')
+            """
         )
     finally:
         conn.close()

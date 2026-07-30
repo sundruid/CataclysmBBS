@@ -16,6 +16,7 @@ from neonbbs.ui import (
     build_home_snapshot,
     modal_window,
     normalize_public_key,
+    render_board_banner,
     theme_color,
     valid_public_key,
     wrap_irc_line,
@@ -64,6 +65,14 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
+    def test_custom_banner_keeps_small_cataclysm_branding(self) -> None:
+        banner = render_board_banner("Radio Ranch", 100)
+        self.assertEqual(len(banner), 6)
+        self.assertEqual(banner[-1].strip(), "CataclysmBBS")
+        narrow = render_board_banner("Radio Ranch", 28)
+        self.assertIn("Radio Ranch", "\n".join(narrow))
+        self.assertEqual(narrow[-1].strip(), "CataclysmBBS")
+
     def test_public_key_paste_normalization_and_validation(self) -> None:
         pasted = "ssh-ed25519   AAAAC3NzaC1lZDI1NTE5AAAAIGExampleKey==\n alice@laptop"
         normalized = normalize_public_key(pasted)

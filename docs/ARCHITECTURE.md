@@ -78,10 +78,17 @@ removes the temporary file.
 
 ## Data model
 
-The primary entities are users, blocked users, forums, topics, posts, topic
-reads, attachments, private messages, IRC channels/messages/presence, and
-per-user IRC history. Per-user theme, image display mode, current chat channel,
-and chat presentation settings are stored on the user row. Foreign keys and
+The primary entities are users, blocked users, board settings, forums, topics,
+posts, topic reads, attachments, private messages, IRC
+channels/messages/presence, and per-user IRC history. The global board setting
+stores the customizable large banner name; the UI always adds the immutable
+small `CataclysmBBS` brand. Per-user theme, image display mode, current chat
+channel, and chat presentation settings are stored on the user row.
+
+Posts explicitly mark the one opening post for each topic. A migration marks
+the oldest post in every existing topic, and a partial unique index prevents
+multiple opening posts. This lets administrators move older replies between
+topics without changing which post defines either topic. Foreign keys and
 targeted indexes preserve relationships and keep topic/mail/chat screens
 responsive. SQLite uses WAL mode and a busy timeout for concurrent terminal
 sessions.

@@ -2,6 +2,30 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.3.0 — 2026-07-30
+
+### Added
+
+- Complete Admin category management: add, rename, move up/down, and delete
+  top-level forums from a letter-driven screen.
+- Complete Admin topic management: add, rename, move between forums, and
+  delete.
+- Complete Admin post management: add, edit, move between topics, and delete.
+- Global board identity setting with generated large terminal art. A smaller
+  `CataclysmBBS` product mark always remains directly beneath custom branding.
+- Typed confirmation and content counts before category deletion; the service
+  refuses to delete the final forum.
+- Explicit opening-post markers and an automatic migration for existing
+  databases, preserving topic identity when older replies are moved.
+
+### Security
+
+- Every content and identity mutation is authorized by the peer-authenticated
+  service and recorded with the OS username, operation, safe target IDs,
+  outcome, and request ID.
+- Admin navigation and management screens are visible only to accounts whose
+  BBS role is exactly `admin`.
+
 ## 1.2.0 — 2026-07-30
 
 ### Added

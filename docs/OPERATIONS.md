@@ -68,6 +68,28 @@ re-registration, deletes that user's private-message participation, and
 reassigns their public topics/posts to `Deleted User`. The optional OS deletion
 uses `userdel` without `--remove`, preserving the home directory.
 
+## Board and content administration
+
+Only accounts with the exact `admin` role see `[A]dmin` in the persistent
+footer. Press `a` to open the control screen:
+
+- `f` manages top-level forum categories: `n` adds, `r` renames, `m` moves,
+  and `d` deletes;
+- `t` manages the topic selected before entering Admin: `a` adds, `r` renames,
+  `m` moves to another forum, and `d` deletes;
+- `p` manages the post selected before entering Admin: `a` adds, `e` edits,
+  `m` moves to another topic, and `d` deletes;
+- `b` changes the installation's large banner name; the small
+  `CataclysmBBS` branding line is permanent;
+- `u` manages users and `v` shows board status.
+
+Topic/post controls appear only when Admin was opened from a suitable forum or
+topic context. Category deletion displays topic/post counts and requires
+typing `DELETE <forum-id>`. The service will not delete the last forum. An
+opening post cannot be moved or deleted separately; use the corresponding topic
+operation. All operations appear in the service journal under the authenticated
+OS user.
+
 ## Transfers and image viewing
 
 SFTP runs as a separate SSH subsystem; the curses session cannot browse the

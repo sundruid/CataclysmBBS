@@ -68,15 +68,15 @@ def seed_welcome(conn: sqlite3.Connection, admin_user: str) -> None:
     )
     conn.execute(
         """
-        INSERT INTO posts(topic_id, author, body)
-        VALUES (?, ?, ?)
+        INSERT INTO posts(topic_id, author, body, is_opening)
+        VALUES (?, ?, ?, 1)
         """,
         (
             cur.lastrowid,
             admin_user,
             "The node is online.\n\n"
             "Introduce yourself, explore the five forums, and press H for the "
-            "operator manual. Use P for private mail, U for the user directory, "
+            "help manual. Use P for private mail, U for the user directory, "
             "and X for the SFTP transfer center.\n\n"
             "Keep the signal useful. Be excellent to each other.",
         ),
