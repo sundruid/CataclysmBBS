@@ -21,8 +21,9 @@ It includes:
   safe text-only default;
 - an Admin menu for complete forum/category, topic, post, banner, and
   OS-backed user administration;
-- an administrator-set board identity rendered as large terminal art, with
-  permanent small `CataclysmBBS` product branding beneath it;
+- an administrator-set board identity rendered with proportional, kerned
+  FIGlet terminal art and width-aware fallbacks, with permanent small
+  `CataclysmBBS` product branding beneath it;
 - a responsive `curses` interface that works from compact terminals upward;
 - six per-user color schemes: neon green by default, plus amber phosphor,
   electric cyan, synthwave magenta, ice blue, and red alert;
@@ -206,5 +207,6 @@ The project intentionally uses only Python's standard library at runtime.
 - [Security policy](SECURITY.md)
 - [Contribution guide](CONTRIBUTING.md)
 - [Release history](CHANGELOG.md)
+- [Third-party font notices](THIRD_PARTY_NOTICES.md)
 
 CataclysmBBS is currently private software. See [LICENSE](LICENSE).

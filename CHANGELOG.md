@@ -2,6 +2,19 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.3.1 — 2026-07-30
+
+### Improved
+
+- Replaced the crude fixed 5×5 banner alphabet with proportional, kerned
+  FIGlet letterforms suited to classic BBS title screens.
+- Added a polished compact FIGlet tier and a framed identity plate for long
+  names or narrow windows, so custom installation names remain readable.
+- Added a centered `CataclysmBBS // SECURE SSH NODE` signature rule beneath
+  full-size art and theme-aware accent coloring in the live TUI.
+- Made the home layout derive its content offset from the rendered art height,
+  preventing taller letters or descenders from colliding with board content.
+
 ## 1.3.0 — 2026-07-30
 
 ### Added
