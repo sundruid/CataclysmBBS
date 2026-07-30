@@ -150,6 +150,7 @@ class BBSCore:
                 "messages": self._messages,
                 "message": self._message,
                 "send_message": self._send_message,
+                "delete_message": self._delete_message,
                 "admin_set_banner": self._admin_set_banner,
                 "admin_forums": self._admin_forums,
                 "admin_create_forum": self._admin_create_forum,
@@ -226,7 +227,8 @@ class BBSCore:
                        (SELECT COUNT(*) FROM posts) AS posts,
                        (SELECT COUNT(*) FROM attachments) AS files,
                        (SELECT COUNT(*) FROM private_messages
-                         WHERE recipient = ? AND read_at IS NULL) AS unread_messages
+                         WHERE recipient = ? AND read_at IS NULL
+                           AND recipient_deleted = 0) AS unread_messages
                 """
                 ,
                 (username,),
@@ -788,8 +790,8 @@ class BBSCore:
                 """
                 SELECT id, sender, recipient, subject, created_at,
                        CASE WHEN read_at IS NULL THEN 1 ELSE 0 END AS unread
-                  FROM private_messages
-                 WHERE recipient = ?
+                 FROM private_messages
+                 WHERE recipient = ? AND recipient_deleted = 0
               ORDER BY created_at DESC, id DESC
                  LIMIT 300
                 """,
@@ -799,15 +801,19 @@ class BBSCore:
             rows = conn.execute(
                 """
                 SELECT id, sender, recipient, subject, created_at, 0 AS unread
-                  FROM private_messages
-                 WHERE sender = ?
+                 FROM private_messages
+                 WHERE sender = ? AND sender_deleted = 0
               ORDER BY created_at DESC, id DESC
                  LIMIT 300
                 """,
                 (username,),
             )
         unread = conn.execute(
-            "SELECT COUNT(*) FROM private_messages WHERE recipient = ? AND read_at IS NULL",
+            """
+            SELECT COUNT(*) FROM private_messages
+             WHERE recipient = ? AND read_at IS NULL
+               AND recipient_deleted = 0
+            """,
             (username,),
         ).fetchone()[0]
         return {"box": box, "unread": unread, "messages": [dict(row) for row in rows]}
@@ -821,7 +827,12 @@ class BBSCore:
             """
             SELECT id, sender, recipient, subject, body, created_at, read_at
               FROM private_messages
-             WHERE id = ? AND (sender = ? OR recipient = ?)
+             WHERE id = ?
+               AND (
+                    (sender = ? AND sender_deleted = 0)
+                    OR
+                    (recipient = ? AND recipient_deleted = 0)
+               )
             """,
             (message_id, username, username),
         ).fetchone()
@@ -856,6 +867,42 @@ class BBSCore:
             (username, recipient, subject, body),
         )
         return {"message_id": int(cur.lastrowid)}
+
+    def _delete_message(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, int | str]:
+        try:
+            message_id = int(args.get("message_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid message")
+        box = args.get("box", "inbox")
+        if box not in {"inbox", "sent"}:
+            raise BBSException("invalid mailbox")
+        owner_column = "recipient" if box == "inbox" else "sender"
+        deleted_column = (
+            "recipient_deleted" if box == "inbox" else "sender_deleted"
+        )
+        row = conn.execute(
+            f"""
+            SELECT id FROM private_messages
+             WHERE id = ? AND {owner_column} = ? AND {deleted_column} = 0
+            """,
+            (message_id, username),
+        ).fetchone()
+        if not row:
+            raise BBSException("message not found in this mailbox")
+        conn.execute(
+            f"UPDATE private_messages SET {deleted_column} = 1 WHERE id = ?",
+            (message_id,),
+        )
+        conn.execute(
+            """
+            DELETE FROM private_messages
+             WHERE id = ? AND sender_deleted = 1 AND recipient_deleted = 1
+            """,
+            (message_id,),
+        )
+        return {"message_id": message_id, "box": box}
 
     def _require_admin(self, conn: sqlite3.Connection, username: str) -> None:
         row = conn.execute(

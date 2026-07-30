@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import curses
 import curses.textpad
 import datetime as dt
@@ -9,9 +10,12 @@ import fnmatch
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import termios
 import textwrap
 import time
 from functools import lru_cache, wraps
@@ -73,6 +77,9 @@ IMAGE_DISPLAY_MODES: dict[str, tuple[str, str]] = {
 }
 IMAGE_MODE_KEYS = {"text": "N", "kitty": "K", "iterm2": "I", "sixel": "S"}
 MAX_INLINE_PREVIEW_BYTES = 8 * 1024 * 1024
+MAX_TERMINAL_UPLOAD_FILES = 50
+MAX_TERMINAL_UPLOAD_BYTES = 1024 * 1024 * 1024
+ITERM2_UPLOAD_REQUEST = "\x1b]1337;RequestUpload=format=tgz\x07"
 
 SSH_PUBLIC_KEY_RE = re.compile(
     r"^(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\S+|sk-(?:ssh|ecdsa)-\S+)"
@@ -230,12 +237,8 @@ def render_figlet_text(name: str, font_name: str) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def banner_branding(width: int) -> str:
-    label = " CataclysmBBS // SECURE SSH NODE "
-    if width < len(label) + 4:
-        return "CataclysmBBS".center(width)
-    remaining = width - len(label)
-    return "─" * (remaining // 2) + label + "─" * (remaining - remaining // 2)
+def banner_branding() -> str:
+    return "CataclysmBBS // SECURE SSH NODE"
 
 
 def compact_board_banner(name: str, max_width: int) -> tuple[str, ...]:
@@ -265,7 +268,7 @@ def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
             canvas_width = max(art_width, min(max_width, 42))
             left_padding = " " * ((canvas_width - art_width) // 2)
             centered = tuple(left_padding + line for line in art)
-            return (*centered, banner_branding(canvas_width))
+            return (*centered, banner_branding())
     return compact_board_banner(safe_name, max_width)
 
 
@@ -278,6 +281,132 @@ def clipped(value: Any, width: int) -> str:
     if width == 1:
         return "…"
     return text[: width - 1] + "…"
+
+
+def forum_count_columns(forum: dict[str, Any]) -> str:
+    """Return a constant-width forum summary for stable right-side columns."""
+
+    unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
+    return (
+        f"{int(forum['topics']):>4} TOPICS  "
+        f"{int(forum['posts']):>4} POSTS  "
+        f"{unread:>8}"
+    )
+
+
+def terminal_upload_mode(
+    environment: dict[str, str] | None = None,
+) -> str | None:
+    values = os.environ if environment is None else environment
+    terminal_name = " ".join(
+        (
+            values.get("LC_TERMINAL", ""),
+            values.get("TERM_PROGRAM", ""),
+            values.get("TERM", ""),
+        )
+    ).lower()
+    if "iterm" in terminal_name:
+        return "iterm2"
+    if "kitty" in terminal_name or values.get("KITTY_WINDOW_ID"):
+        return "kitty"
+    return None
+
+
+def extract_terminal_upload_archive(
+    archive_path: Path,
+    destination: Path,
+    *,
+    max_files: int = MAX_TERMINAL_UPLOAD_FILES,
+    max_bytes: int = MAX_TERMINAL_UPLOAD_BYTES,
+) -> list[Path]:
+    """Safely flatten regular files from a terminal-supplied tar archive."""
+
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    created: list[Path] = []
+    temporary: Path | None = None
+
+    def cleanup_partial_upload() -> None:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        for path in created:
+            path.unlink(missing_ok=True)
+
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            members: list[tarfile.TarInfo] = []
+            for scanned, member in enumerate(archive, start=1):
+                if scanned > max_files * 10:
+                    raise ClientError(
+                        "LOCAL UPLOAD ARCHIVE CONTAINS TOO MANY ENTRIES"
+                    )
+                if member.isfile():
+                    members.append(member)
+            if not members:
+                raise ClientError("NO REGULAR FILES WERE SELECTED")
+            if len(members) > max_files:
+                raise ClientError(
+                    f"LOCAL UPLOAD EXCEEDS THE {max_files}-FILE BATCH LIMIT"
+                )
+            total_size = sum(max(0, int(member.size)) for member in members)
+            if total_size > max_bytes:
+                raise ClientError(
+                    f"LOCAL UPLOAD EXCEEDS {human_size(max_bytes)} UNCOMPRESSED"
+                )
+            for member in members:
+                normalized = member.name.replace("\\", "/")
+                parts = [part for part in normalized.split("/") if part not in {"", "."}]
+                if (
+                    normalized.startswith("/")
+                    or not parts
+                    or any(part == ".." for part in parts)
+                ):
+                    raise ClientError("LOCAL UPLOAD ARCHIVE CONTAINS AN UNSAFE PATH")
+                filename = re.sub(
+                    r"[^A-Za-z0-9._() +@-]",
+                    "_",
+                    parts[-1],
+                ).strip(" .")
+                if not filename:
+                    filename = "upload.bin"
+                candidate = destination / filename[:160]
+                suffix = 2
+                while candidate.exists() or candidate in created:
+                    stem = Path(filename).stem[:130] or "upload"
+                    extension = Path(filename).suffix[:20]
+                    candidate = destination / f"{stem}-{suffix}{extension}"
+                    suffix += 1
+                source = archive.extractfile(member)
+                if source is None:
+                    raise ClientError(f"COULD NOT READ LOCAL FILE: {filename}")
+                with source:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        prefix=".terminal-upload-",
+                        dir=destination,
+                        delete=False,
+                    ) as output:
+                        temporary = Path(output.name)
+                        remaining = int(member.size)
+                        while remaining:
+                            chunk = source.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise ClientError(
+                                    f"LOCAL FILE ENDED EARLY: {filename}"
+                                )
+                            output.write(chunk)
+                            remaining -= len(chunk)
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, candidate)
+                temporary = None
+                created.append(candidate)
+    except Exception as exc:
+        cleanup_partial_upload()
+        if isinstance(exc, ClientError):
+            raise
+        if isinstance(exc, (tarfile.TarError, OSError)):
+            raise ClientError(f"INVALID LOCAL UPLOAD ARCHIVE: {exc}") from exc
+        raise
+    return created
 
 
 def human_size(size: int) -> str:
@@ -420,9 +549,8 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
     put(cursor + 2, 3, "CHANNELS")
     y = cursor + 3
     for forum in data["forums"]:
-        unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
         left = f" {forum['icon']} {forum['name']}"
-        right = f"{forum['topics']}T {forum['posts']}P  {unread} "
+        right = forum_count_columns(forum)
         gap = max(1, width - 4 - len(left) - len(right))
         put(y, 2, clipped(left + " " * gap + right, width - 4))
         y += 1
@@ -447,7 +575,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
         height - 2,
         2,
         clipped(
-            " [M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
+            " [O]verview [I]RC [M]ail [U]sers [X]fers [S]earch "
             f"[T]heme [H]elp{admin_item} [Q]uit ",
             width - 4,
         ),
@@ -584,14 +712,14 @@ class App:
         is_admin = self.home.get("profile", {}).get("role") == "admin"
         if width >= 100:
             standard = (
-                "[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
+                "[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch "
                 "[T]heme [H]elp"
                 + (" [A]dmin" if is_admin else "")
                 + " [Q]uit"
             )
         else:
             standard = (
-                "M Main I IRC P Mail U Users X Files S Find T Theme H Help"
+                "O Overview I IRC M Mail U Users X Files S Find T Theme H Help"
                 + (" A Admin" if is_admin else "")
                 + " Q Quit"
             )
@@ -694,18 +822,24 @@ class App:
             is_selected = index == self.selected
             attr = self.selected_attr if is_selected else self.primary
             marker = "▶" if is_selected else " "
-            unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
-            counts = f"{forum['topics']:>3} TOPICS  {forum['posts']:>4} POSTS  {unread:>7}"
+            counts = forum_count_columns(forum)
+            row_width = width - 4
+            counts_start = row_width - len(counts) - 1
             if width >= 86:
                 name_width = 28
                 left = clipped(f"{marker} {forum['icon']}  {forum['name']}", name_width).ljust(name_width)
-                desc_width = width - name_width - len(counts) - 9
-                row = f" {left} {clipped(forum['description'], desc_width).ljust(desc_width)} {counts} "
+                prefix = f" {left} "
+                desc_width = max(1, counts_start - len(prefix) - 1)
+                description = clipped(
+                    forum["description"],
+                    desc_width,
+                ).ljust(desc_width)
+                row = f"{prefix}{description} {counts} "
             else:
-                available = width - len(counts) - 7
+                available = max(1, counts_start - 2)
                 forum_label = f"{marker} {forum['icon']} {forum['name']}"
                 row = f" {clipped(forum_label, available).ljust(available)} {counts} "
-            self.add(cursor + index, 2, row.ljust(width - 4), attr, width - 4)
+            self.add(cursor + index, 2, row.ljust(row_width), attr, row_width)
         cursor += max_forums + 1
         if cursor < height - 4:
             self.hline(cursor, 2, width - 4, "─", self.primary)
@@ -823,11 +957,18 @@ class App:
 
     def draw_files(self) -> None:
         height, width = self.screen.getmaxyx()
-        self.border("XFER CENTER // SFTP STAGING")
+        self.border("XFER CENTER // LOCAL + SFTP")
+        detected_upload = terminal_upload_mode()
+        if detected_upload == "iterm2":
+            transfer_hint = "MAC UPLOAD: U opens iTerm2; use Cmd-Shift-G to paste a path"
+        elif detected_upload == "kitty":
+            transfer_hint = "LOCAL UPLOAD: U accepts a path through Kitty transfer"
+        else:
+            transfer_hint = "LOCAL UPLOAD: U selects iTerm2, Kitty, or SFTP staging"
         self.add(
             2,
             3,
-            "LOCAL COMPUTER TRANSFER: open a second terminal and run  sftp pi",
+            clipped(transfer_hint, width - 6),
             self.accent,
         )
         target = (
@@ -881,8 +1022,8 @@ class App:
                 width - 4,
             )
         self.status(
-            "[Space] Select  [F]ilter  [U]pload  [D]ownload  "
-            "[V]iew  [G]raphics  [R]efresh  [B]ack"
+            "[Space] Select  [F]ilter  [U]pload local  [E]xisting Pi path  "
+            "[D]ownload  [V]iew  [G]raphics  [R]efresh  [B]ack"
         )
 
     def draw_directory(self) -> None:
@@ -911,14 +1052,14 @@ class App:
                     f"{user['role'].upper():9} {user['posts']:>4}P"
                 )
             self.add(5 + row, 2, line.ljust(width - 4), attr, width - 4)
-        self.status("[↑↓] Move  [Enter] Send private message  [B]ack")
+        self.status("[↑↓] Move  [Enter] Send mail  [B]ack")
 
     def draw_messages(self) -> None:
         height, width = self.screen.getmaxyx()
         box = self.data.get("box", "inbox")
         messages = self.data.get("messages", [])
         self.selected = min(self.selected, max(0, len(messages) - 1))
-        self.border(f"PRIVATE MAIL // {box.upper()}")
+        self.border(f"MAIL // {box.upper()}")
         self.add(
             2,
             3,
@@ -927,7 +1068,7 @@ class App:
             self.accent,
         )
         if not messages:
-            self.add(6, 4, "NO PRIVATE TRANSMISSIONS IN THIS BOX.", self.primary)
+            self.add(6, 4, "NO MAIL IN THIS BOX.", self.primary)
         visible = max(1, height - 8)
         start = max(0, min(self.selected - visible // 2, len(messages) - visible))
         for row, message in enumerate(messages[start : start + visible]):
@@ -942,12 +1083,15 @@ class App:
             left = clipped(f"{marker} {unread}  {message['subject']}", left_width)
             self.add(5 + row, 2, f" {left.ljust(left_width)} {right} ".ljust(width - 4), attr, width - 4)
         other = "SENT" if box == "inbox" else "INBOX"
-        self.status(f"[↑↓] Move  [Enter] Read  [N]ew message  [Tab] {other.title()}  [B]ack")
+        self.status(
+            f"[↑↓] Move  [Enter] Read  [N]ew message  [D]elete  "
+            f"[Tab] {other.title()}  [B]ack"
+        )
 
     def draw_message(self) -> None:
         height, width = self.screen.getmaxyx()
         message = self.data
-        self.border(f"PRIVATE MAIL #{message.get('id', '?')}")
+        self.border(f"MAIL #{message.get('id', '?')}")
         self.add(2, 3, clipped(f"SUBJECT: {message.get('subject', '')}", width - 6), self.accent)
         self.add(
             3,
@@ -963,7 +1107,7 @@ class App:
         lines = wrap_body(message.get("body", ""), width - 8)
         for index, line in enumerate(lines[: max(1, height - 9)]):
             self.add(7 + index, 4, line, self.neutral)
-        self.status("[R]eply  [N]ew message  [B]ack to mailbox")
+        self.status("[R]eply  [N]ew message  [D]elete  [B]ack to mailbox")
 
     def draw_admin(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -1033,7 +1177,7 @@ class App:
             footer += "  [T]opics"
         if context_view == "topic":
             footer += "  [P]osts"
-        self.status(footer + "  [B]anner  [U]sers  [V]iew  [M]ain")
+        self.status(footer + "  [B]anner  [U]sers  [V]iew  [O]verview")
 
     def draw_admin_forums(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -1259,7 +1403,7 @@ class App:
                 pass
             self.status(
                 "[C]hat  [L]ist  [S]ettings  [R]efresh  "
-                "[↑↓] Scroll  [B]ack  [M]ain"
+                "[↑↓] Scroll  [B]ack  [O]verview  [M]ail"
             )
 
     def open_irc(self) -> None:
@@ -1390,9 +1534,13 @@ class App:
             self.set_message("IRC REFRESHED")
         elif pressed == "b":
             self.return_from_irc()
+        elif pressed == "o":
+            self.irc_return = None
+            self.return_from_irc()
         elif pressed == "m":
             self.irc_return = None
             self.return_from_irc()
+            self.open_messages("inbox")
         elif pressed == "q":
             try:
                 self.client.call("irc_leave")
@@ -1554,9 +1702,15 @@ class App:
             ("MOVEMENT", "↑/↓ or j/k selects; Enter opens; b returns."),
             ("POSTING", "n starts a topic; r replies to the selected post."),
             ("EDITOR", "Esc opens the letter menu: Save, Continue, or Discard."),
-            ("UPLOAD", "From your post press x, then u for an absolute path or wildcard."),
+            (
+                "UPLOAD",
+                "From your post press x, then u for your computer's picker or path.",
+            ),
             ("DOWNLOAD", "In Xfer use Space or f to select files, then d to export them."),
-            ("SFTP", "Move bytes from your computer in a second terminal with: sftp pi"),
+            (
+                "SFTP",
+                "Press e in Xfer for an existing absolute Pi path or wildcard.",
+            ),
             ("MEDIA", "Press v on an image; g selects text, Kitty, iTerm2, or Sixel mode."),
             ("SEARCH", "Press / from the main, forum, or search screen."),
             (
@@ -1564,8 +1718,8 @@ class App:
                 "Press i for live chat. Use c to type, l to select a channel, "
                 "and s for settings.",
             ),
-            ("PRIVATE", "Press p for private mail; n composes; r replies."),
-            ("USERS", "Press u for the member directory; Enter sends private mail."),
+            ("MAIL", "Press m for mail; n composes; r replies; d deletes."),
+            ("USERS", "Press u for the member directory; Enter sends mail."),
             ("THEMES", "Press t for Neon, Amber, Cyan, Synthwave, Ice, or Red."),
             ("ADMIN", "Administrators press a for topic, post, and user controls."),
             ("SECURITY", "Your SSH/OS identity is your board identity. Never share a key."),
@@ -1621,7 +1775,7 @@ class App:
         ):
             self.open_admin()
             return
-        if isinstance(key, str) and key.lower() == "m":
+        if isinstance(key, str) and key.lower() == "o":
             self.refresh_home()
             self.view = "home"
             self.selected = 0
@@ -1643,7 +1797,7 @@ class App:
         if isinstance(key, str) and key.lower() == "u":
             self.open_directory()
             return
-        if isinstance(key, str) and key.lower() == "p":
+        if isinstance(key, str) and key.lower() == "m":
             self.open_messages("inbox")
             return
         if isinstance(key, str) and key.lower() in {"/", "s"}:
@@ -1675,6 +1829,12 @@ class App:
             self.reply()
         elif isinstance(key, str) and key.lower() == "r" and self.view == "message":
             self.reply_message()
+        elif (
+            isinstance(key, str)
+            and key.lower() == "d"
+            and self.view in {"messages", "message"}
+        ):
+            self.delete_current_message()
         elif isinstance(key, str) and key.lower() == "f" and self.view == "topic":
             self.attach()
         elif isinstance(key, str) and key.lower() == "d" and self.view == "topic":
@@ -2535,6 +2695,8 @@ class App:
         elif pressed == "f":
             self.transfer_glob_select()
         elif pressed == "u":
+            self.transfer_upload_from_computer()
+        elif pressed == "e":
             self.transfer_upload_paths()
         elif pressed == "d":
             self.transfer_download_selected()
@@ -2547,11 +2709,11 @@ class App:
         elif pressed == "r":
             self.open_transfers()
             self.set_message("TRANSFER LIST REFRESHED")
-        elif pressed == "m":
+        elif pressed == "o":
             self.refresh_home()
             self.view = "home"
             self.selected = 0
-        elif pressed == "p":
+        elif pressed == "m":
             self.open_messages("inbox")
         elif pressed == "s":
             self.search()
@@ -2566,6 +2728,211 @@ class App:
         ):
             self.open_admin()
 
+    def transfer_upload_from_computer(self) -> None:
+        if self.transfer_post_id is None:
+            self.set_message(
+                "OPEN A TOPIC, SELECT YOUR POST, THEN PRESS X TO SET THE UPLOAD TARGET",
+                True,
+            )
+            return
+        mode = terminal_upload_mode()
+        saved_image_mode = self.home.get("profile", {}).get("image_mode")
+        if mode is None and saved_image_mode in {"iterm2", "kitty"}:
+            mode = saved_image_mode
+        if mode is None:
+            selection = self.choose_from(
+                "UPLOAD FROM YOUR COMPUTER",
+                [
+                    "[I]Term2 Mac picker — paste a path with Cmd-Shift-G",
+                    "[K]itty terminal transfer — enter a local path",
+                    "[S]FTP-staged Pi path",
+                    "[C]ancel",
+                ],
+            )
+            if selection is None or selection == 3:
+                return
+            mode = ("iterm2", "kitty", "staged")[selection]
+        if mode == "staged":
+            self.transfer_upload_paths()
+            return
+        try:
+            if mode == "iterm2":
+                files = self._receive_iterm2_upload()
+            else:
+                files = self._receive_kitty_upload()
+            if not files:
+                return
+            uploaded = self._upload_files_to_board(files, confirm=False)
+            if mode == "iterm2":
+                for path in uploaded:
+                    path.unlink(missing_ok=True)
+        except (ClientError, OSError) as exc:
+            self.set_message(str(exc), True)
+
+    def _restore_curses_after_terminal_transfer(self) -> None:
+        curses.reset_prog_mode()
+        curses.curs_set(0)
+        self.screen.keypad(True)
+        self.screen.clear()
+        self.screen.refresh()
+        self.force_full_redraw = True
+
+    def _receive_iterm2_upload(self) -> list[Path]:
+        archive_path: Path | None = None
+        input_stream = getattr(sys.stdin, "buffer", sys.stdin)
+        output_stream = getattr(sys.stdout, "buffer", sys.stdout)
+        input_fd = sys.stdin.fileno()
+        saved_terminal = termios.tcgetattr(input_fd)
+        quiet_terminal = saved_terminal.copy()
+        quiet_terminal[3] &= ~termios.ECHO
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            try:
+                termios.tcsetattr(input_fd, termios.TCSADRAIN, quiet_terminal)
+                output_stream.write(
+                    b"\r\nCataclysmBBS local upload\r\n"
+                    b"Choose one or more files on your Mac. "
+                    b"Press Cmd-Shift-G in the picker to paste a full path.\r\n"
+                )
+                output_stream.write(ITERM2_UPLOAD_REQUEST.encode("ascii"))
+                output_stream.flush()
+                status = input_stream.readline(64).strip()
+                if status == b"abort":
+                    raise ClientError("LOCAL FILE SELECTION CANCELLED")
+                if status != b"ok":
+                    raise ClientError(
+                        "ITERM2 UPLOAD WAS NOT ACCEPTED; USE E FOR SFTP STAGING"
+                    )
+                output_stream.write(b"Receiving selected files")
+                output_stream.flush()
+                encoded_limit = (
+                    MAX_TERMINAL_UPLOAD_BYTES * 4 // 3
+                ) + 16 * 1024
+                encoded_size = 0
+                decoded_size = 0
+                carry = b""
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    prefix="cataclysmbbs-iterm-upload-",
+                    delete=False,
+                ) as archive:
+                    archive_path = Path(archive.name)
+                    while True:
+                        line = input_stream.readline(1024 * 1024)
+                        if line == b"":
+                            raise ClientError(
+                                "ITERM2 UPLOAD ENDED BEFORE COMPLETION"
+                            )
+                        payload = line.strip()
+                        if not payload:
+                            break
+                        encoded_size += len(payload)
+                        if encoded_size > encoded_limit:
+                            raise ClientError(
+                                "LOCAL UPLOAD EXCEEDS "
+                                f"{human_size(MAX_TERMINAL_UPLOAD_BYTES)}"
+                            )
+                        carry += payload
+                        decode_length = len(carry) // 4 * 4
+                        if decode_length:
+                            decoded = base64.b64decode(
+                                carry[:decode_length],
+                                validate=True,
+                            )
+                            archive.write(decoded)
+                            decoded_size += len(decoded)
+                            carry = carry[decode_length:]
+                            if decoded_size > MAX_TERMINAL_UPLOAD_BYTES:
+                                raise ClientError(
+                                    "LOCAL UPLOAD EXCEEDS "
+                                    f"{human_size(MAX_TERMINAL_UPLOAD_BYTES)}"
+                                )
+                            if (
+                                decoded_size
+                                and decoded_size % (8 * 1024 * 1024)
+                                < len(decoded)
+                            ):
+                                output_stream.write(b".")
+                                output_stream.flush()
+                    if carry:
+                        decoded = base64.b64decode(carry, validate=True)
+                        archive.write(decoded)
+                output_stream.write(b" received.\r\n")
+                output_stream.flush()
+            except binascii.Error as exc:
+                raise ClientError("ITERM2 RETURNED INVALID FILE DATA") from exc
+            finally:
+                termios.tcsetattr(input_fd, termios.TCSADRAIN, saved_terminal)
+                self._restore_curses_after_terminal_transfer()
+            if archive_path is None:
+                return []
+            return extract_terminal_upload_archive(
+                archive_path,
+                self.uploads_dir,
+            )
+        finally:
+            if archive_path is not None:
+                archive_path.unlink(missing_ok=True)
+
+    def _receive_kitty_upload(self) -> list[Path]:
+        kitten = shutil.which("kitten")
+        if kitten is None:
+            raise ClientError(
+                "KITTY TRANSFER HELPER IS NOT AVAILABLE; USE ITERM2 OR E FOR SFTP"
+            )
+        local_path = self.prompt_line(
+            "KITTY LOCAL UPLOAD",
+            "PATH ON YOUR COMPUTER:",
+            4096,
+            accept_label="Request file",
+        )
+        if not local_path:
+            return []
+        before = {
+            path: (path.stat().st_mtime_ns, path.stat().st_size)
+            for path in self.uploads_dir.rglob("*")
+            if path.is_file() and not path.is_symlink()
+        }
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            result = subprocess.run(
+                [
+                    kitten,
+                    "transfer",
+                    "--direction=upload",
+                    "--confirm-paths",
+                    local_path,
+                    f"{self.uploads_dir}/",
+                ],
+                check=False,
+                timeout=3600,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ClientError("KITTY LOCAL UPLOAD TIMED OUT") from exc
+        finally:
+            self._restore_curses_after_terminal_transfer()
+        if result.returncode != 0:
+            raise ClientError(f"KITTY LOCAL UPLOAD FAILED ({result.returncode})")
+        files = [
+            path
+            for path in self.uploads_dir.rglob("*")
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and before.get(path)
+                != (path.stat().st_mtime_ns, path.stat().st_size)
+            )
+        ]
+        if not files:
+            raise ClientError("KITTY DID NOT TRANSFER ANY REGULAR FILES")
+        if len(files) > MAX_TERMINAL_UPLOAD_FILES:
+            raise ClientError(
+                f"KITTY UPLOAD EXCEEDS THE {MAX_TERMINAL_UPLOAD_FILES}-FILE LIMIT"
+            )
+        return sorted(files, key=lambda path: str(path).lower())
+
     def _home_confined_path(self, raw_path: str) -> Path:
         path = Path(raw_path)
         if not path.is_absolute():
@@ -2577,6 +2944,46 @@ class App:
         except ValueError as exc:
             raise ClientError(f"PATH MUST REMAIN UNDER {home}") from exc
         return resolved
+
+    def _upload_files_to_board(
+        self,
+        files: list[Path],
+        *,
+        confirm: bool = True,
+    ) -> list[Path]:
+        if self.transfer_post_id is None:
+            raise ClientError("NO BOARD POST IS SELECTED FOR THIS UPLOAD")
+        selected_files = files
+        if confirm:
+            chosen = self.choose_multiple(
+                "SELECT FILES TO UPLOAD",
+                [f"{item.name}  {human_size(item.stat().st_size)}" for item in files],
+            )
+            if chosen is None:
+                return []
+            selected_files = [files[index] for index in chosen]
+        if not selected_files:
+            raise ClientError("NO FILES SELECTED")
+        total_bytes = sum(item.stat().st_size for item in selected_files)
+        completed_bytes = 0
+        for index, item in enumerate(selected_files, start=1):
+            base = completed_bytes
+            self.client.upload(
+                self.transfer_post_id,
+                item,
+                lambda done, _total, i=index, name=item.name, base_done=base: self.draw_progress(
+                    f"UPLOAD {i}/{len(selected_files)} {name}",
+                    base_done + done,
+                    total_bytes,
+                ),
+            )
+            completed_bytes += item.stat().st_size
+        self.open_transfers()
+        self.set_message(
+            f"UPLOADED {len(selected_files)} LOCAL FILES TO "
+            f"POST #{self.transfer_post_id}"
+        )
+        return selected_files
 
     def transfer_upload_paths(self) -> None:
         if self.transfer_post_id is None:
@@ -2628,33 +3035,7 @@ class App:
                 raise ClientError("MATCHES CONTAIN NO READABLE REGULAR FILES")
             if len(files) > 50:
                 raise ClientError("WILDCARD MATCHES MORE THAN THE 50-FILE BATCH LIMIT")
-            chosen = self.choose_multiple(
-                "SELECT FILES TO UPLOAD",
-                [f"{item.name}  {human_size(item.stat().st_size)}" for item in files],
-            )
-            if chosen is None:
-                return
-            selected_files = [files[index] for index in chosen]
-            if not selected_files:
-                raise ClientError("NO FILES SELECTED")
-            total_bytes = sum(item.stat().st_size for item in selected_files)
-            completed_bytes = 0
-            for index, item in enumerate(selected_files, start=1):
-                base = completed_bytes
-                self.client.upload(
-                    self.transfer_post_id,
-                    item,
-                    lambda done, _total, i=index, name=item.name, base_done=base: self.draw_progress(
-                        f"UPLOAD {i}/{len(selected_files)} {name}",
-                        base_done + done,
-                        total_bytes,
-                    ),
-                )
-                completed_bytes += item.stat().st_size
-            self.open_transfers()
-            self.set_message(
-                f"UPLOADED {len(selected_files)} FILES TO POST #{self.transfer_post_id}"
-            )
+            self._upload_files_to_board(files)
         except (ClientError, OSError) as exc:
             self.set_message(str(exc), True)
 
@@ -2756,16 +3137,16 @@ class App:
 
     def compose_message(self, recipient: str | None = None, subject: str | None = None) -> None:
         if recipient is None:
-            recipient = self.prompt_line("PRIVATE MESSAGE", "TO USER:", 32)
+            recipient = self.prompt_line("MAIL MESSAGE", "TO USER:", 32)
         if not recipient:
             return
         if subject is None:
             subject = self.prompt_line(
-                "PRIVATE MESSAGE", "SUBJECT:", 120, accept_label="Write message"
+                "MAIL MESSAGE", "SUBJECT:", 120, accept_label="Write message"
             )
         if not subject:
             return
-        body = self.editor(f"PRIVATE MESSAGE TO @{recipient}", submit_label="Send")
+        body = self.editor(f"MAIL TO @{recipient}", submit_label="Send")
         if not body:
             return
         try:
@@ -2776,7 +3157,7 @@ class App:
                 body=body,
             )
             self.open_messages("sent")
-            self.set_message(f"PRIVATE MESSAGE SENT TO @{recipient}")
+            self.set_message(f"MAIL SENT TO @{recipient}")
         except ClientError as exc:
             self.set_message(str(exc), True)
 
@@ -2788,6 +3169,47 @@ class App:
         if not subject.lower().startswith("re:"):
             subject = f"Re: {subject}"
         self.compose_message(recipient, subject)
+
+    def delete_current_message(self) -> None:
+        messages = self.data.get("messages", []) if self.view == "messages" else []
+        if self.view == "messages":
+            if not messages:
+                self.set_message("NO MAIL SELECTED", True)
+                return
+            message = messages[self.selected]
+        else:
+            message = self.data
+        try:
+            message_id = int(message["id"])
+            subject = str(message.get("subject", ""))
+        except (KeyError, TypeError, ValueError):
+            self.set_message("NO MAIL SELECTED", True)
+            return
+        box = getattr(self, "mailbox", "inbox")
+        choice = self.choose_from(
+            f"DELETE MAIL #{message_id}",
+            [
+                f"[D]elete from {box}: {clipped(subject, 56)}",
+                "[C]ancel",
+            ],
+        )
+        if choice != 0:
+            return
+        previous_selection = self.selected
+        try:
+            self.client.call(
+                "delete_message",
+                message_id=message_id,
+                box=box,
+            )
+            self.open_messages(box)
+            self.selected = min(
+                previous_selection,
+                max(0, len(self.data.get("messages", [])) - 1),
+            )
+            self.set_message(f"DELETED MAIL #{message_id} FROM {box.upper()}")
+        except ClientError as exc:
+            self.set_message(f"MAIL DELETE FAILED: {exc}", True)
 
     def open_admin(self) -> None:
         if self.home.get("profile", {}).get("role") != "admin":
@@ -2840,11 +3262,13 @@ class App:
             self.open_admin_users()
         elif pressed == "v":
             self.admin_board_status()
-        elif pressed == "m":
+        elif pressed == "o":
             self.refresh_home()
             self.view = "home"
             self.selected = 0
             self.admin_return = None
+        elif pressed == "m":
+            self.open_messages("inbox")
 
     def handle_admin_forums_key(self, key: Any) -> None:
         if key in (curses.KEY_DOWN, "j", "J"):
@@ -2926,11 +3350,11 @@ class App:
             self.admin_edit_user()
         elif pressed == "d":
             self.admin_delete_user()
-        elif pressed == "m":
+        elif pressed == "o":
             self.refresh_home()
             self.view = "home"
             self.selected = 0
-        elif pressed == "p":
+        elif pressed == "m":
             self.open_messages("inbox")
         elif pressed == "x":
             self.open_transfers()
@@ -3127,7 +3551,7 @@ class App:
                 f"Topics: {stats.get('topics', 0)}",
                 f"Posts: {stats.get('posts', 0)}",
                 f"Attachments: {stats.get('files', 0)}",
-                f"Your unread private mail: {stats.get('unread_messages', 0)}",
+                f"Your unread mail: {stats.get('unread_messages', 0)}",
                 "Service audit log: journalctl -u cataclysmbbs.service",
             ],
         )

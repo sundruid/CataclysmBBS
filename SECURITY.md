@@ -32,7 +32,8 @@ tokens, or uploaded media in a report.
   stripped of terminal control characters.
 - Uploads are bounded, chunked, renamed, stored outside user-controlled paths,
   and verified with SHA-256.
-- Private messages can be retrieved only by their sender or recipient.
+- Mail can be retrieved only by its sender or recipient. Inbox and sent
+  deletion are per-user; a row is removed after both participants delete it.
 - Built-in IRC-style chat has no public network listener or guest access.
   Personal history contains at most 500 lines seen during fresh authenticated
   presence and does not collect chat while the user is absent.
@@ -40,6 +41,11 @@ tokens, or uploaded media in a report.
   post bodies, private-message/chat bodies, file contents, tokens, and keys.
 - Transfer paths must be absolute, resolve under the authenticated OS user's
   home, and cannot select symlinks; batches are capped at 50 files.
+- Terminal-assisted upload requires the local terminal's user-approved iTerm2
+  or Kitty transfer protocol. iTerm2 intake accepts regular files only,
+  rejects unsafe paths and links, sanitizes names, removes partial files, and
+  caps each received selection at 50 files and 1 GiB before normal attachment
+  checks.
 - Terminal image viewing is opt-in, limited to image attachments of at most
   8 MiB, and uses a checksum-verified temporary copy. Text-only remains the
   default and download fallback.

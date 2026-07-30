@@ -113,6 +113,39 @@ class CoreTests(unittest.TestCase):
         message = self.core.handle(self.bob, "message", {"message_id": sent["message_id"]})
         self.assertEqual(message["body"], "Meet in the Tech Lab.")
         self.assertEqual(self.core.handle(self.bob, "messages", {"box": "inbox"})["unread"], 0)
+        deleted = self.core.handle(
+            self.bob,
+            "delete_message",
+            {"message_id": sent["message_id"], "box": "inbox"},
+        )
+        self.assertEqual(deleted["box"], "inbox")
+        self.assertEqual(
+            self.core.handle(self.bob, "messages", {"box": "inbox"})["messages"],
+            [],
+        )
+        self.assertEqual(
+            self.core.handle(self.alice, "messages", {"box": "sent"})[
+                "messages"
+            ][0]["id"],
+            sent["message_id"],
+        )
+        with self.assertRaisesRegex(BBSException, "not found"):
+            self.core.handle(
+                self.bob,
+                "message",
+                {"message_id": sent["message_id"]},
+            )
+        self.core.handle(
+            self.alice,
+            "delete_message",
+            {"message_id": sent["message_id"], "box": "sent"},
+        )
+        self.assertEqual(
+            self.core.handle(self.alice, "messages", {"box": "sent"})[
+                "messages"
+            ],
+            [],
+        )
         self.core.handle("charlie", "ping")
         with self.assertRaises(BBSException):
             self.core.handle("charlie", "message", {"message_id": sent["message_id"]})
