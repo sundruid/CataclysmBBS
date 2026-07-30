@@ -1,0 +1,41 @@
+# Security Policy
+
+## Supported versions
+
+Security fixes are applied to the current `1.x` release line. Older snapshots
+and locally modified installations are not independently supported.
+
+## Reporting a vulnerability
+
+Do not disclose suspected vulnerabilities in a public issue. Report them
+privately to the repository owner through GitHub's private vulnerability
+reporting or security-advisory feature. Include:
+
+- the affected version and operating system;
+- the OS username and BBS operation involved;
+- exact reproduction steps;
+- relevant `request_id` values from the service journal;
+- expected and observed behavior;
+- impact and any known workaround.
+
+Do not include private-message bodies, SSH private keys, passwords, bearer
+tokens, or uploaded media in a report.
+
+## Security boundaries
+
+- SSH authenticates the operating-system account. CataclysmBBS does not store
+  passwords or SSH keys.
+- The local service authenticates clients using Unix-socket peer credentials.
+- BBS users can access the service socket but cannot access the private SQLite
+  database or attachment store.
+- Database statements are parameterized and user text is length-limited and
+  stripped of terminal control characters.
+- Uploads are bounded, chunked, renamed, stored outside user-controlled paths,
+  and verified with SHA-256.
+- Private messages can be retrieved only by their sender or recipient.
+- Service logs record usernames and operation context but intentionally omit
+  post bodies, private-message bodies, file contents, tokens, and keys.
+
+Administrators should use SSH public-key authentication, disable unused
+accounts promptly, keep Debian security updates current, and review
+`journalctl -u cataclysmbbs.service`.

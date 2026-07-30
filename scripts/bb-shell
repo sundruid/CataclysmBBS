@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+umask 077
+
+# A restricted login shell for optional BBS-only accounts. OpenSSH invokes an
+# external SFTP subsystem through the user's shell with "-c <command>", so allow
+# only that exact server command. Interactive sessions launch the board.
+if [ "$#" -eq 0 ]; then
+    exec /usr/local/bin/bb
+fi
+
+if [ "$1" = "-c" ] && [ "$#" -eq 2 ]; then
+    case "$2" in
+        /usr/lib/openssh/sftp-server|/usr/lib/ssh/sftp-server|internal-sftp)
+            if [ "$2" = "internal-sftp" ]; then
+                echo "This host uses the external SFTP subsystem." >&2
+                exit 1
+            fi
+            exec "$2"
+            ;;
+    esac
+fi
+
+echo "CataclysmBBS account: interactive board and SFTP access only." >&2
+exit 1

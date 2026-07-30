@@ -1,0 +1,27 @@
+.DS_Store
+._*
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local state, databases, and transferred media
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+bbs-files/
+
+# Codex working and delivery directories
+work/
+outputs/
+
+# Build artifacts
+build/
+dist/
+*.tar.gz

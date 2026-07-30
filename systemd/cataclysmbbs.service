@@ -1,0 +1,36 @@
+[Unit]
+Description=CataclysmBBS local board service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=neonbbs-svc
+Group=neonbbs-data
+SupplementaryGroups=neonbbs
+Environment=PYTHONPATH=/opt/cataclysmbbs/src
+ExecStart=/usr/bin/python3 -m neonbbs.service --socket /run/neonbbs/neonbbs.sock --database /var/lib/neonbbs/neonbbs.db --storage /var/lib/neonbbs --socket-group neonbbs --max-upload-mb 250
+Restart=on-failure
+RestartSec=2
+SyslogIdentifier=cataclysmbbs
+TasksMax=128
+MemoryMax=512M
+LimitNOFILE=1024
+RuntimeDirectory=neonbbs
+RuntimeDirectoryMode=0755
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/neonbbs /run/neonbbs
+
+[Install]
+WantedBy=multi-user.target

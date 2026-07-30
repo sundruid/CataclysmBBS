@@ -1,0 +1,620 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import mimetypes
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+from .db import connect, initialize
+
+
+USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+THEMES = {"neon", "amber", "cyan", "synthwave", "ice", "red"}
+
+
+class BBSException(Exception):
+    pass
+
+
+def clean_text(value: Any, *, name: str, minimum: int, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise BBSException(f"{name} must be text")
+    value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    value = CONTROL_RE.sub("", value)
+    if not minimum <= len(value) <= maximum:
+        raise BBSException(f"{name} must be {minimum}-{maximum} characters")
+    return value
+
+
+def safe_filename(value: Any) -> str:
+    if not isinstance(value, str):
+        raise BBSException("invalid filename")
+    name = Path(value).name.replace("\x00", "")
+    name = re.sub(r"[^A-Za-z0-9._() +@-]", "_", name).strip(" .")
+    if not name or name in {".", ".."}:
+        name = "attachment.bin"
+    return name[:160]
+
+
+def media_kind(mime_type: str) -> str:
+    if mime_type.startswith("image/"):
+        return "image"
+    if mime_type.startswith("video/"):
+        return "video"
+    return "file"
+
+
+class RateLimiter:
+    def __init__(self) -> None:
+        self._events: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def check(self, username: str, action: str, limit: int, period: int) -> None:
+        now = time.monotonic()
+        key = (username, action)
+        with self._lock:
+            events = self._events[key]
+            while events and events[0] < now - period:
+                events.popleft()
+            if len(events) >= limit:
+                raise BBSException(f"slow down: {action} rate limit reached")
+            events.append(now)
+
+
+class BBSCore:
+    def __init__(self, db_path: str | Path, storage_dir: str | Path, max_upload_mb: int = 250):
+        self.db_path = Path(db_path)
+        self.storage_dir = Path(storage_dir)
+        self.attachments_dir = self.storage_dir / "attachments"
+        self.incoming_dir = self.storage_dir / "incoming"
+        self.max_upload_bytes = max_upload_mb * 1024 * 1024
+        self.uploads: dict[str, dict[str, Any]] = {}
+        self.upload_lock = threading.Lock()
+        self.rates = RateLimiter()
+        initialize(self.db_path)
+        self.attachments_dir.mkdir(parents=True, exist_ok=True)
+        self.incoming_dir.mkdir(parents=True, exist_ok=True)
+
+    def _conn(self) -> sqlite3.Connection:
+        return connect(self.db_path)
+
+    def register_user(self, conn: sqlite3.Connection, username: str) -> None:
+        if not USERNAME_RE.fullmatch(username):
+            raise BBSException("unsupported OS username")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users(username, display_name)
+            VALUES (?, ?)
+            """,
+            (username, username),
+        )
+        conn.execute(
+            "UPDATE users SET last_seen_at = CURRENT_TIMESTAMP WHERE username = ?",
+            (username,),
+        )
+
+    def handle(self, username: str, op: str, args: dict[str, Any] | None = None) -> Any:
+        args = args or {}
+        if not isinstance(args, dict):
+            raise BBSException("invalid request arguments")
+        conn = self._conn()
+        try:
+            self.register_user(conn, username)
+            handlers = {
+                "ping": self._ping,
+                "home": self._home,
+                "forum": self._forum,
+                "topic": self._topic,
+                "new_topic": self._new_topic,
+                "reply": self._reply,
+                "search": self._search,
+                "set_theme": self._set_theme,
+                "directory": self._directory,
+                "messages": self._messages,
+                "message": self._message,
+                "send_message": self._send_message,
+                "upload_begin": self._upload_begin,
+                "upload_chunk": self._upload_chunk,
+                "upload_finish": self._upload_finish,
+                "download_chunk": self._download_chunk,
+            }
+            handler = handlers.get(op)
+            if handler is None:
+                raise BBSException("unknown operation")
+            return handler(conn, username, args)
+        finally:
+            conn.close()
+
+    def _ping(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        row = conn.execute("SELECT role FROM users WHERE username = ?", (username,)).fetchone()
+        return {"service": "cataclysmbbs", "username": username, "role": row["role"]}
+
+    def _home(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        forums = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT f.id, f.slug, f.name, f.description, f.icon,
+                       (SELECT COUNT(*) FROM topics t
+                         WHERE t.forum_id = f.id) AS topics,
+                       (SELECT COUNT(*) FROM posts p
+                           JOIN topics t ON t.id = p.topic_id
+                          WHERE t.forum_id = f.id) AS posts,
+                       (SELECT COUNT(*) FROM topics t
+                      LEFT JOIN topic_reads r
+                             ON r.topic_id = t.id AND r.username = ?
+                          WHERE t.forum_id = f.id
+                            AND (r.read_at IS NULL OR r.read_at < t.updated_at)) AS unread
+                  FROM forums f
+              ORDER BY f.sort_order
+                """,
+                (username,),
+            )
+        ]
+        recent = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT t.id, t.title, t.author, t.updated_at, f.name AS forum_name,
+                       COUNT(p.id) - 1 AS replies
+                  FROM topics t
+                  JOIN forums f ON f.id = t.forum_id
+                  JOIN posts p ON p.topic_id = t.id
+              GROUP BY t.id
+              ORDER BY t.pinned DESC, t.updated_at DESC
+                 LIMIT 8
+                """
+            )
+        ]
+        stats = dict(
+            conn.execute(
+                """
+                SELECT (SELECT COUNT(*) FROM users) AS users,
+                       (SELECT COUNT(*) FROM topics) AS topics,
+                       (SELECT COUNT(*) FROM posts) AS posts,
+                       (SELECT COUNT(*) FROM attachments) AS files,
+                       (SELECT COUNT(*) FROM private_messages
+                         WHERE recipient = ? AND read_at IS NULL) AS unread_messages
+                """
+                ,
+                (username,),
+            ).fetchone()
+        )
+        profile = dict(
+            conn.execute(
+                "SELECT username, display_name, role, theme, joined_at FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+        )
+        return {"forums": forums, "recent": recent, "stats": stats, "profile": profile}
+
+    def _forum(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        forum = conn.execute(
+            "SELECT id, slug, name, description, icon FROM forums WHERE id = ?",
+            (forum_id,),
+        ).fetchone()
+        if not forum:
+            raise BBSException("forum not found")
+        topics = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT t.id, t.title, t.author, t.created_at, t.updated_at,
+                       t.pinned, t.locked, COUNT(p.id) - 1 AS replies,
+                       CASE WHEN r.read_at IS NULL OR r.read_at < t.updated_at
+                            THEN 1 ELSE 0 END AS unread
+                  FROM topics t
+                  JOIN posts p ON p.topic_id = t.id
+             LEFT JOIN topic_reads r
+                    ON r.topic_id = t.id AND r.username = ?
+                 WHERE t.forum_id = ?
+              GROUP BY t.id
+              ORDER BY t.pinned DESC, t.updated_at DESC
+                 LIMIT 200
+                """,
+                (username, forum_id),
+            )
+        ]
+        return {"forum": dict(forum), "topics": topics}
+
+    def _topic(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            topic_id = int(args.get("topic_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid topic")
+        topic = conn.execute(
+            """
+            SELECT t.*, f.name AS forum_name, f.icon AS forum_icon
+              FROM topics t JOIN forums f ON f.id = t.forum_id
+             WHERE t.id = ?
+            """,
+            (topic_id,),
+        ).fetchone()
+        if not topic:
+            raise BBSException("topic not found")
+        posts = []
+        for row in conn.execute(
+            "SELECT * FROM posts WHERE topic_id = ? ORDER BY created_at, id",
+            (topic_id,),
+        ):
+            post = dict(row)
+            post["attachments"] = [
+                dict(attachment)
+                for attachment in conn.execute(
+                    """
+                    SELECT id, original_name, size_bytes, mime_type, media_kind, sha256, created_at
+                      FROM attachments WHERE post_id = ? ORDER BY id
+                    """,
+                    (row["id"],),
+                )
+            ]
+            posts.append(post)
+        conn.execute(
+            """
+            INSERT INTO topic_reads(username, topic_id, read_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(username, topic_id) DO UPDATE SET read_at = CURRENT_TIMESTAMP
+            """,
+            (username, topic_id),
+        )
+        return {"topic": dict(topic), "posts": posts}
+
+    def _new_topic(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, int]:
+        self.rates.check(username, "new topic", 8, 3600)
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        if not conn.execute("SELECT 1 FROM forums WHERE id = ?", (forum_id,)).fetchone():
+            raise BBSException("forum not found")
+        title = clean_text(args.get("title"), name="title", minimum=3, maximum=120)
+        body = clean_text(args.get("body"), name="message", minimum=1, maximum=12000)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = conn.execute(
+                "INSERT INTO topics(forum_id, author, title) VALUES (?, ?, ?)",
+                (forum_id, username, title),
+            )
+            topic_id = int(cur.lastrowid)
+            cur = conn.execute(
+                "INSERT INTO posts(topic_id, author, body) VALUES (?, ?, ?)",
+                (topic_id, username, body),
+            )
+            post_id = int(cur.lastrowid)
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return {"topic_id": topic_id, "post_id": post_id}
+
+    def _reply(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, int]:
+        self.rates.check(username, "reply", 30, 3600)
+        try:
+            topic_id = int(args.get("topic_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid topic")
+        topic = conn.execute("SELECT locked FROM topics WHERE id = ?", (topic_id,)).fetchone()
+        if not topic:
+            raise BBSException("topic not found")
+        if topic["locked"]:
+            raise BBSException("topic is locked")
+        body = clean_text(args.get("body"), name="message", minimum=1, maximum=12000)
+        parent_id = args.get("parent_id")
+        if parent_id is not None:
+            try:
+                parent_id = int(parent_id)
+            except (TypeError, ValueError):
+                raise BBSException("invalid parent post")
+            found = conn.execute(
+                "SELECT 1 FROM posts WHERE id = ? AND topic_id = ?",
+                (parent_id, topic_id),
+            ).fetchone()
+            if not found:
+                raise BBSException("parent post not found")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = conn.execute(
+                "INSERT INTO posts(topic_id, author, body, parent_id) VALUES (?, ?, ?, ?)",
+                (topic_id, username, body, parent_id),
+            )
+            post_id = int(cur.lastrowid)
+            conn.execute(
+                "UPDATE topics SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (topic_id,),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return {"post_id": post_id}
+
+    def _search(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        query = clean_text(args.get("query"), name="search", minimum=2, maximum=80)
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT DISTINCT t.id, t.title, t.author, t.updated_at, f.name AS forum_name
+                  FROM topics t
+                  JOIN forums f ON f.id = t.forum_id
+                  JOIN posts p ON p.topic_id = t.id
+                 WHERE t.title LIKE ? ESCAPE '\\' COLLATE NOCASE
+                    OR p.body LIKE ? ESCAPE '\\' COLLATE NOCASE
+              ORDER BY t.updated_at DESC
+                 LIMIT 100
+                """,
+                (pattern, pattern),
+            )
+        ]
+        return {"query": query, "results": rows}
+
+    def _set_theme(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, str]:
+        theme = args.get("theme")
+        if theme not in THEMES:
+            raise BBSException("unknown color theme")
+        conn.execute("UPDATE users SET theme = ? WHERE username = ?", (theme, username))
+        return {"theme": theme}
+
+    def _directory(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        users = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT u.username, u.display_name, u.role, u.joined_at, u.last_seen_at,
+                       COUNT(DISTINCT p.id) AS posts,
+                       COUNT(DISTINCT t.id) AS topics
+                  FROM users u
+             LEFT JOIN posts p ON p.author = u.username
+             LEFT JOIN topics t ON t.author = u.username
+              GROUP BY u.username
+              ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END,
+                       u.username COLLATE NOCASE
+                 LIMIT 500
+                """
+            )
+        ]
+        return {"users": users}
+
+    def _messages(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        box = args.get("box", "inbox")
+        if box not in {"inbox", "sent"}:
+            raise BBSException("invalid mailbox")
+        if box == "inbox":
+            rows = conn.execute(
+                """
+                SELECT id, sender, recipient, subject, created_at,
+                       CASE WHEN read_at IS NULL THEN 1 ELSE 0 END AS unread
+                  FROM private_messages
+                 WHERE recipient = ?
+              ORDER BY created_at DESC, id DESC
+                 LIMIT 300
+                """,
+                (username,),
+            )
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, sender, recipient, subject, created_at, 0 AS unread
+                  FROM private_messages
+                 WHERE sender = ?
+              ORDER BY created_at DESC, id DESC
+                 LIMIT 300
+                """,
+                (username,),
+            )
+        unread = conn.execute(
+            "SELECT COUNT(*) FROM private_messages WHERE recipient = ? AND read_at IS NULL",
+            (username,),
+        ).fetchone()[0]
+        return {"box": box, "unread": unread, "messages": [dict(row) for row in rows]}
+
+    def _message(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            message_id = int(args.get("message_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid message")
+        row = conn.execute(
+            """
+            SELECT id, sender, recipient, subject, body, created_at, read_at
+              FROM private_messages
+             WHERE id = ? AND (sender = ? OR recipient = ?)
+            """,
+            (message_id, username, username),
+        ).fetchone()
+        if not row:
+            raise BBSException("message not found")
+        if row["recipient"] == username and row["read_at"] is None:
+            conn.execute(
+                "UPDATE private_messages SET read_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (message_id,),
+            )
+        return dict(row)
+
+    def _send_message(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, int]:
+        self.rates.check(username, "private message", 40, 3600)
+        recipient = clean_text(
+            args.get("recipient"), name="recipient", minimum=1, maximum=32
+        ).lower()
+        if not USERNAME_RE.fullmatch(recipient):
+            raise BBSException("invalid recipient")
+        if not conn.execute("SELECT 1 FROM users WHERE username = ?", (recipient,)).fetchone():
+            raise BBSException("recipient not found")
+        subject = clean_text(args.get("subject"), name="subject", minimum=1, maximum=120)
+        body = clean_text(args.get("body"), name="message", minimum=1, maximum=12000)
+        cur = conn.execute(
+            """
+            INSERT INTO private_messages(sender, recipient, subject, body)
+            VALUES (?, ?, ?, ?)
+            """,
+            (username, recipient, subject, body),
+        )
+        return {"message_id": int(cur.lastrowid)}
+
+    def _can_attach(self, conn: sqlite3.Connection, username: str, post_id: int) -> None:
+        row = conn.execute(
+            """
+            SELECT p.author, u.role
+              FROM posts p JOIN users u ON u.username = ?
+             WHERE p.id = ?
+            """,
+            (username, post_id),
+        ).fetchone()
+        if not row:
+            raise BBSException("post not found")
+        if row["author"] != username and row["role"] not in {"moderator", "admin"}:
+            raise BBSException("you can attach only to your own post")
+
+    def _upload_begin(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.rates.check(username, "attachment", 20, 3600)
+        try:
+            post_id = int(args.get("post_id"))
+            size = int(args.get("size"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid upload metadata")
+        self._can_attach(conn, username, post_id)
+        if size < 0 or size > self.max_upload_bytes:
+            raise BBSException(f"file exceeds {self.max_upload_bytes // 1024 // 1024} MB limit")
+        original_name = safe_filename(args.get("filename"))
+        mime_type = clean_text(
+            args.get("mime_type") or "application/octet-stream",
+            name="media type",
+            minimum=1,
+            maximum=120,
+        )
+        token = secrets.token_urlsafe(24)
+        temp_path = self.incoming_dir / f"{token}.part"
+        fd = os.open(temp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        with self.upload_lock:
+            self.uploads[token] = {
+                "username": username,
+                "post_id": post_id,
+                "size": size,
+                "received": 0,
+                "filename": original_name,
+                "mime_type": mime_type,
+                "path": temp_path,
+                "hasher": hashlib.sha256(),
+                "created": time.monotonic(),
+            }
+        return {"token": token, "chunk_size": 384 * 1024}
+
+    def _upload_state(self, username: str, token: Any) -> dict[str, Any]:
+        if not isinstance(token, str):
+            raise BBSException("invalid upload token")
+        with self.upload_lock:
+            state = self.uploads.get(token)
+        if not state or state["username"] != username:
+            raise BBSException("upload session expired")
+        return state
+
+    def _upload_chunk(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, int]:
+        token = args.get("token")
+        state = self._upload_state(username, token)
+        try:
+            offset = int(args.get("offset"))
+            chunk = base64.b64decode(args.get("data"), validate=True)
+        except (TypeError, ValueError):
+            raise BBSException("invalid upload chunk")
+        with self.upload_lock:
+            if offset != state["received"]:
+                raise BBSException("upload offset mismatch")
+            if state["received"] + len(chunk) > state["size"]:
+                raise BBSException("upload exceeds declared size")
+            with open(state["path"], "ab", buffering=0) as stream:
+                stream.write(chunk)
+            state["hasher"].update(chunk)
+            state["received"] += len(chunk)
+            received = state["received"]
+        return {"received": received}
+
+    def _upload_finish(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        token = args.get("token")
+        state = self._upload_state(username, token)
+        with self.upload_lock:
+            if state["received"] != state["size"]:
+                raise BBSException("upload is incomplete")
+            digest = state["hasher"].hexdigest()
+            ext = Path(state["filename"]).suffix.lower()[:12]
+            stored_name = f"{digest[:16]}-{secrets.token_hex(8)}{ext}"
+            final_path = self.attachments_dir / stored_name
+            os.replace(state["path"], final_path)
+            os.chmod(final_path, 0o600)
+            del self.uploads[token]
+        kind = media_kind(state["mime_type"])
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO attachments(
+                    post_id, uploader, stored_name, original_name, size_bytes,
+                    mime_type, media_kind, sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    state["post_id"],
+                    username,
+                    stored_name,
+                    state["filename"],
+                    state["size"],
+                    state["mime_type"],
+                    kind,
+                    digest,
+                ),
+            )
+        except Exception:
+            final_path.unlink(missing_ok=True)
+            raise
+        return {
+            "attachment_id": int(cur.lastrowid),
+            "filename": state["filename"],
+            "sha256": digest,
+            "media_kind": kind,
+        }
+
+    def _download_chunk(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            attachment_id = int(args.get("attachment_id"))
+            offset = int(args.get("offset", 0))
+            length = min(int(args.get("length", 384 * 1024)), 384 * 1024)
+        except (TypeError, ValueError):
+            raise BBSException("invalid download request")
+        if offset < 0 or length < 1:
+            raise BBSException("invalid download range")
+        row = conn.execute(
+            """
+            SELECT original_name, stored_name, size_bytes, sha256
+              FROM attachments WHERE id = ?
+            """,
+            (attachment_id,),
+        ).fetchone()
+        if not row:
+            raise BBSException("attachment not found")
+        path = self.attachments_dir / row["stored_name"]
+        if not path.is_file():
+            raise BBSException("attachment data is missing")
+        with open(path, "rb") as stream:
+            stream.seek(offset)
+            chunk = stream.read(length)
+        return {
+            "filename": row["original_name"],
+            "size": row["size_bytes"],
+            "sha256": row["sha256"],
+            "offset": offset,
+            "data": base64.b64encode(chunk).decode("ascii"),
+            "done": offset + len(chunk) >= row["size_bytes"],
+        }

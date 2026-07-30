@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+umask 077
+export PYTHONPATH=/opt/cataclysmbbs/src
+exec /usr/bin/python3 -m neonbbs.admin "$@"
