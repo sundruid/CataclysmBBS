@@ -17,6 +17,7 @@ from .db import connect, initialize
 
 
 USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+IRC_CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 THEMES = {"neon", "amber", "cyan", "synthwave", "ice", "red"}
 IMAGE_MODES = {"text", "kitty", "iterm2", "sixel"}
@@ -52,6 +53,15 @@ def media_kind(mime_type: str) -> str:
     if mime_type.startswith("video/"):
         return "video"
     return "file"
+
+
+def irc_channel_name(value: Any) -> str:
+    if not isinstance(value, str):
+        raise BBSException("channel must be text")
+    channel = value.strip().lower().lstrip("#")
+    if not IRC_CHANNEL_RE.fullmatch(channel):
+        raise BBSException("channel must use 1-32 lowercase letters, numbers, _ or -")
+    return channel
 
 
 class RateLimiter:
@@ -130,6 +140,11 @@ class BBSCore:
                 "attachments": self._attachments,
                 "set_theme": self._set_theme,
                 "set_image_mode": self._set_image_mode,
+                "irc_state": self._irc_state,
+                "irc_join": self._irc_join,
+                "irc_send": self._irc_send,
+                "irc_settings": self._irc_settings,
+                "irc_leave": self._irc_leave,
                 "directory": self._directory,
                 "messages": self._messages,
                 "message": self._message,
@@ -209,7 +224,9 @@ class BBSCore:
         profile = dict(
             conn.execute(
                 """
-                SELECT username, display_name, role, theme, image_mode, active, joined_at
+                SELECT username, display_name, role, theme, image_mode,
+                       irc_history_length, irc_timestamps, irc_show_members,
+                       irc_mention_bell, irc_channel, active, joined_at
                   FROM users WHERE username = ?
                 """,
                 (username,),
@@ -401,6 +418,286 @@ class BBSCore:
             (image_mode, username),
         )
         return {"image_mode": image_mode}
+
+    def _irc_state(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        settings = conn.execute(
+            """
+            SELECT irc_channel, irc_history_length, irc_timestamps,
+                   irc_show_members, irc_mention_bell
+              FROM users WHERE username = ?
+            """,
+            (username,),
+        ).fetchone()
+        channel = irc_channel_name(settings["irc_channel"])
+        try:
+            after_id = int(args.get("after_id", 0))
+        except (TypeError, ValueError):
+            raise BBSException("invalid IRC message cursor")
+        if after_id < 0:
+            raise BBSException("invalid IRC message cursor")
+        conn.execute(
+            """
+            INSERT INTO irc_presence(username, channel, last_seen_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(username) DO UPDATE SET
+                channel = excluded.channel,
+                last_seen_at = CURRENT_TIMESTAMP
+            """,
+            (username, channel),
+        )
+        conn.execute(
+            "DELETE FROM irc_presence "
+            "WHERE last_seen_at < datetime('now', '-1 day')"
+        )
+        history_length = int(settings["irc_history_length"])
+        if after_id:
+            messages = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT m.id, m.channel, m.author, m.body, m.kind, m.created_at
+                      FROM irc_history h
+                      JOIN irc_messages m ON m.id = h.message_id
+                     WHERE h.username = ? AND m.channel = ? AND m.id > ?
+                  ORDER BY m.id
+                     LIMIT ?
+                    """,
+                    (username, channel, after_id, history_length),
+                )
+            ]
+        else:
+            messages = [
+                dict(row)
+                for row in conn.execute(
+                    """
+                    SELECT * FROM (
+                        SELECT m.id, m.channel, m.author, m.body, m.kind,
+                               m.created_at
+                          FROM irc_history h
+                          JOIN irc_messages m ON m.id = h.message_id
+                         WHERE h.username = ? AND m.channel = ?
+                      ORDER BY m.id DESC
+                         LIMIT ?
+                    ) recent
+                    ORDER BY id
+                    """,
+                    (username, channel, history_length),
+                )
+            ]
+        members = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT u.username, u.display_name, u.role
+                  FROM irc_presence p
+                  JOIN users u ON u.username = p.username
+                 WHERE p.channel = ? AND u.active = 1
+                   AND p.last_seen_at >= datetime('now', '-5 seconds')
+              ORDER BY CASE u.role
+                           WHEN 'admin' THEN 0
+                           WHEN 'moderator' THEN 1
+                           ELSE 2
+                       END,
+                       u.username COLLATE NOCASE
+                """,
+                (channel,),
+            )
+        ]
+        channels = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT c.name, c.topic,
+                       (SELECT COUNT(*) FROM irc_presence p
+                         JOIN users u ON u.username = p.username
+                        WHERE p.channel = c.name AND u.active = 1
+                          AND p.last_seen_at >= datetime('now', '-5 seconds')
+                       ) AS members
+                  FROM irc_channels c
+              ORDER BY CASE c.name
+                           WHEN 'lobby' THEN 0
+                           WHEN 'tech' THEN 1
+                           WHEN 'after-dark' THEN 2
+                           ELSE 3
+                       END,
+                       c.name COLLATE NOCASE
+                 LIMIT 100
+                """
+            )
+        ]
+        topic_row = conn.execute(
+            "SELECT topic FROM irc_channels WHERE name = ?", (channel,)
+        ).fetchone()
+        return {
+            "channel": channel,
+            "topic": topic_row["topic"] if topic_row else f"#{channel}",
+            "messages": messages,
+            "members": members,
+            "channels": channels,
+            "settings": {
+                "history_length": history_length,
+                "timestamps": bool(settings["irc_timestamps"]),
+                "show_members": bool(settings["irc_show_members"]),
+                "mention_bell": bool(settings["irc_mention_bell"]),
+            },
+        }
+
+    def _irc_join(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        channel = irc_channel_name(args.get("channel"))
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO irc_channels(name, topic)
+            VALUES (?, ?)
+            """,
+            (channel, f"#{channel} — channel created by @{username}"),
+        )
+        conn.execute(
+            "UPDATE users SET irc_channel = ? WHERE username = ?",
+            (channel, username),
+        )
+        conn.execute(
+            """
+            INSERT INTO irc_presence(username, channel, last_seen_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(username) DO UPDATE SET
+                channel = excluded.channel,
+                last_seen_at = CURRENT_TIMESTAMP
+            """,
+            (username, channel),
+        )
+        return {"channel": channel}
+
+    def _irc_send(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.rates.check(username, "IRC message", 60, 60)
+        body = clean_text(args.get("body"), name="IRC message", minimum=1, maximum=500)
+        body = " ".join(body.splitlines())
+        kind = args.get("kind", "message")
+        if kind not in {"message", "action"}:
+            raise BBSException("invalid IRC message type")
+        row = conn.execute(
+            "SELECT irc_channel FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        channel = irc_channel_name(row["irc_channel"])
+        present = conn.execute(
+            """
+            SELECT 1 FROM irc_presence
+             WHERE username = ? AND channel = ?
+               AND last_seen_at >= datetime('now', '-5 seconds')
+            """,
+            (username, channel),
+        ).fetchone()
+        if not present:
+            raise BBSException("open IRC before sending a chat line")
+        cur = conn.execute(
+            """
+            INSERT INTO irc_messages(channel, author, body, kind)
+            VALUES (?, ?, ?, ?)
+            """,
+            (channel, username, body, kind),
+        )
+        message_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO irc_history(username, message_id)
+            SELECT p.username, ?
+              FROM irc_presence p
+              JOIN users u ON u.username = p.username
+             WHERE p.channel = ? AND u.active = 1
+               AND p.last_seen_at >= datetime('now', '-5 seconds')
+            """,
+            (message_id, channel),
+        )
+        conn.execute(
+            """
+            DELETE FROM irc_history
+             WHERE username IN (
+                   SELECT username FROM irc_history
+                    WHERE message_id = ?
+             )
+               AND message_id NOT IN (
+                   SELECT message_id
+                     FROM irc_history recent
+                    WHERE recent.username = irc_history.username
+                 ORDER BY message_id DESC
+                    LIMIT 500
+             )
+            """,
+            (message_id,),
+        )
+        conn.execute(
+            """
+            DELETE FROM irc_messages
+             WHERE channel = ?
+               AND id < COALESCE(
+                   (SELECT id FROM irc_messages
+                     WHERE channel = ?
+                  ORDER BY id DESC
+                     LIMIT 1 OFFSET 4999),
+                   0
+               )
+            """,
+            (channel, channel),
+        )
+        return {
+            "id": message_id,
+            "channel": channel,
+            "author": username,
+            "body": body,
+            "kind": kind,
+        }
+
+    def _irc_settings(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            history_length = int(args.get("history_length"))
+        except (TypeError, ValueError):
+            raise BBSException("IRC history length must be a number")
+        if not 25 <= history_length <= 500:
+            raise BBSException("IRC history length must be 25-500 lines")
+
+        def flag(name: str) -> int:
+            value = args.get(name)
+            if value not in {True, False, 0, 1}:
+                raise BBSException(f"invalid IRC setting: {name}")
+            return int(bool(value))
+
+        timestamps = flag("timestamps")
+        show_members = flag("show_members")
+        mention_bell = flag("mention_bell")
+        conn.execute(
+            """
+            UPDATE users
+               SET irc_history_length = ?, irc_timestamps = ?,
+                   irc_show_members = ?, irc_mention_bell = ?
+             WHERE username = ?
+            """,
+            (
+                history_length,
+                timestamps,
+                show_members,
+                mention_bell,
+                username,
+            ),
+        )
+        return {
+            "history_length": history_length,
+            "timestamps": bool(timestamps),
+            "show_members": bool(show_members),
+            "mention_bell": bool(mention_bell),
+        }
+
+    def _irc_leave(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, bool]:
+        conn.execute("DELETE FROM irc_presence WHERE username = ?", (username,))
+        return {"left": True}
 
     def _attachments(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
@@ -636,6 +933,10 @@ class BBSCore:
             )
             conn.execute(
                 "UPDATE attachments SET uploader = 'deleted_user' WHERE uploader = ?",
+                (target,),
+            )
+            conn.execute(
+                "UPDATE irc_messages SET author = 'deleted_user' WHERE author = ?",
                 (target,),
             )
             conn.execute("DELETE FROM users WHERE username = ?", (target,))

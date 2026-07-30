@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS users (
         CHECK(theme IN ('neon', 'amber', 'cyan', 'synthwave', 'ice', 'red')),
     image_mode TEXT NOT NULL DEFAULT 'text'
         CHECK(image_mode IN ('text', 'kitty', 'iterm2', 'sixel')),
+    irc_history_length INTEGER NOT NULL DEFAULT 500
+        CHECK(irc_history_length BETWEEN 25 AND 500),
+    irc_timestamps INTEGER NOT NULL DEFAULT 1 CHECK(irc_timestamps IN (0, 1)),
+    irc_show_members INTEGER NOT NULL DEFAULT 1 CHECK(irc_show_members IN (0, 1)),
+    irc_mention_bell INTEGER NOT NULL DEFAULT 0 CHECK(irc_mention_bell IN (0, 1)),
+    irc_channel TEXT NOT NULL DEFAULT 'lobby',
     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
     joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -91,6 +97,35 @@ CREATE TABLE IF NOT EXISTS blocked_users (
     blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS irc_channels (
+    name TEXT PRIMARY KEY CHECK(length(name) BETWEEN 1 AND 32),
+    topic TEXT NOT NULL CHECK(length(topic) BETWEEN 1 AND 160),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS irc_messages (
+    id INTEGER PRIMARY KEY,
+    channel TEXT NOT NULL REFERENCES irc_channels(name) ON DELETE CASCADE,
+    author TEXT NOT NULL REFERENCES users(username),
+    body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 500),
+    kind TEXT NOT NULL DEFAULT 'message'
+        CHECK(kind IN ('message', 'action')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS irc_presence (
+    username TEXT PRIMARY KEY REFERENCES users(username) ON DELETE CASCADE,
+    channel TEXT NOT NULL REFERENCES irc_channels(name) ON DELETE CASCADE,
+    last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS irc_history (
+    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES irc_messages(id) ON DELETE CASCADE,
+    seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(username, message_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_topics_forum_updated
     ON topics(forum_id, pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_topic_created
@@ -101,6 +136,12 @@ CREATE INDEX IF NOT EXISTS idx_messages_recipient_created
     ON private_messages(recipient, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender_created
     ON private_messages(sender, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_irc_messages_channel_id
+    ON irc_messages(channel, id DESC);
+CREATE INDEX IF NOT EXISTS idx_irc_presence_channel_seen
+    ON irc_presence(channel, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_irc_history_user_message
+    ON irc_history(username, message_id DESC);
 """
 
 
@@ -110,6 +151,12 @@ DEFAULT_FORUMS = (
     ("creative", "Creative Circuit", "Art, music, photography, writing, and strange experiments.", "✦", 30),
     ("market", "Swap Meet", "Trade gear, share useful finds, and post wanted notices.", "¤", 40),
     ("offtopic", "After Dark", "Games, stories, humor, and late-night terminal chatter.", "☾", 50),
+)
+
+DEFAULT_IRC_CHANNELS = (
+    ("lobby", "CataclysmBBS lobby — say hello and watch the signal."),
+    ("tech", "Code, hardware, radio, networks, and terminal experiments."),
+    ("after-dark", "Late-night chatter from the edge of the Cataclysm."),
 )
 
 
@@ -132,6 +179,31 @@ def initialize(path: str | Path) -> None:
             conn.execute("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'neon'")
         if "image_mode" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN image_mode TEXT NOT NULL DEFAULT 'text'")
+        if "irc_history_length" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN irc_history_length "
+                "INTEGER NOT NULL DEFAULT 500"
+            )
+        if "irc_timestamps" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN irc_timestamps "
+                "INTEGER NOT NULL DEFAULT 1"
+            )
+        if "irc_show_members" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN irc_show_members "
+                "INTEGER NOT NULL DEFAULT 1"
+            )
+        if "irc_mention_bell" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN irc_mention_bell "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        if "irc_channel" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN irc_channel "
+                "TEXT NOT NULL DEFAULT 'lobby'"
+            )
         if "active" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
         conn.execute(
@@ -147,6 +219,13 @@ def initialize(path: str | Path) -> None:
             VALUES (?, ?, ?, ?, ?)
             """,
             DEFAULT_FORUMS,
+        )
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO irc_channels(name, topic)
+            VALUES (?, ?)
+            """,
+            DEFAULT_IRC_CHANNELS,
         )
     finally:
         conn.close()

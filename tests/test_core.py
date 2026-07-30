@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from neonbbs.core import BBSCore, BBSException, safe_filename
+from neonbbs.core import BBSCore, BBSException, irc_channel_name, safe_filename
 
 
 class CoreTests(unittest.TestCase):
@@ -89,6 +89,108 @@ class CoreTests(unittest.TestCase):
             self.core.handle("charlie", "message", {"message_id": sent["message_id"]})
         directory = self.core.handle(self.alice, "directory")
         self.assertEqual({user["username"] for user in directory["users"]}, {"alice", "bob", "charlie"})
+
+    def test_irc_history_only_keeps_lines_seen_while_present(self) -> None:
+        alice_state = self.core.handle(self.alice, "irc_state")
+        bob_state = self.core.handle(self.bob, "irc_state")
+        self.assertEqual(alice_state["settings"]["history_length"], 500)
+        self.assertEqual(alice_state["channel"], "lobby")
+        self.assertEqual(
+            {item["name"] for item in bob_state["channels"]},
+            {"lobby", "tech", "after-dark"},
+        )
+
+        first = self.core.handle(
+            self.alice,
+            "irc_send",
+            {"body": "First line\nwrapped by sender", "kind": "message"},
+        )
+        bob_seen = self.core.handle(self.bob, "irc_state")
+        self.assertEqual([item["id"] for item in bob_seen["messages"]], [first["id"]])
+        self.assertEqual(bob_seen["messages"][0]["body"], "First line wrapped by sender")
+
+        self.core.handle(self.bob, "irc_leave")
+        self.core.handle(self.alice, "irc_state")
+        missed = self.core.handle(
+            self.alice,
+            "irc_send",
+            {"body": "Bob is not in IRC for this line", "kind": "message"},
+        )
+        bob_returned = self.core.handle(self.bob, "irc_state")
+        returned_ids = [item["id"] for item in bob_returned["messages"]]
+        self.assertIn(first["id"], returned_ids)
+        self.assertNotIn(missed["id"], returned_ids)
+
+    def test_irc_join_actions_and_per_user_settings(self) -> None:
+        self.core.handle(self.alice, "irc_state")
+        joined = self.core.handle(
+            self.alice, "irc_join", {"channel": "#Radio_Lab"}
+        )
+        self.assertEqual(joined["channel"], "radio_lab")
+        state = self.core.handle(self.alice, "irc_state")
+        self.assertEqual(state["channel"], "radio_lab")
+        action = self.core.handle(
+            self.alice,
+            "irc_send",
+            {"body": "tunes the antenna", "kind": "action"},
+        )
+        self.assertEqual(action["kind"], "action")
+        saved = self.core.handle(
+            self.alice,
+            "irc_settings",
+            {
+                "history_length": 250,
+                "timestamps": False,
+                "show_members": False,
+                "mention_bell": True,
+            },
+        )
+        self.assertEqual(
+            saved,
+            {
+                "history_length": 250,
+                "timestamps": False,
+                "show_members": False,
+                "mention_bell": True,
+            },
+        )
+        self.assertEqual(
+            self.core.handle(self.alice, "irc_state")["settings"], saved
+        )
+        with self.assertRaisesRegex(BBSException, "25-500"):
+            self.core.handle(
+                self.alice,
+                "irc_settings",
+                {
+                    "history_length": 501,
+                    "timestamps": True,
+                    "show_members": True,
+                    "mention_bell": False,
+                },
+            )
+        with self.assertRaises(BBSException):
+            irc_channel_name("#bad channel")
+
+    def test_irc_seen_history_is_capped_at_500_lines(self) -> None:
+        self.core.handle(self.alice, "irc_state")
+        first_id = None
+        for index in range(505):
+            if index and index % 10 == 0:
+                self.core.handle(self.alice, "irc_state")
+            if index and index % 50 == 0:
+                self.core.rates = type(self.core.rates)()
+            sent = self.core.handle(
+                self.alice,
+                "irc_send",
+                {"body": f"history line {index:03}", "kind": "message"},
+            )
+            if first_id is None:
+                first_id = sent["id"]
+        history = self.core.handle(self.alice, "irc_state")["messages"]
+        self.assertEqual(len(history), 500)
+        self.assertNotEqual(history[0]["id"], first_id)
+        self.assertEqual(history[0]["body"], "history line 005")
+        self.assertEqual(history[-1]["body"], "history line 504")
 
     def test_attachment_upload_and_download_chunks(self) -> None:
         created = self.create_topic()

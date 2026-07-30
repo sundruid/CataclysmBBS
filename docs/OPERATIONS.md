@@ -84,11 +84,28 @@ Choose multiple matching files with `Space`; the TUI reports aggregate byte and
 file progress. For downloads, use `Space` or `g` to select attachments, press
 `d`, and enter a full destination directory under the current user's home.
 
-Press `i` in the Transfer Center to save an image display mode, then `v` on an
+Press `a` in the Transfer Center to save an image display mode, then `v` on an
 image. Text-only is the default. Kitty mode accepts PNG. iTerm2 mode sends the
 documented OSC 1337 inline-image sequence. Sixel mode is available when
 `/usr/bin/img2sixel` is installed. Other formats, videos, and oversized images
 remain downloadable.
+
+## IRC-style chat
+
+Press `i` from the BBS to enter chat. The built-in service is private to
+OS-authenticated BBS users and exposes no public IRC port. Seeded channels are
+`#lobby`, `#tech`, and `#after-dark`; valid joined names can be created on
+demand.
+
+Use `c` to type, `/list` to list channels, `/join #name` to move, and
+`/settings` (or `s` from the letter menu) to configure history lines,
+timestamps, the nick list, and mention alerts. The default auto-load is 500
+logical lines. Long terminal rows wrap visually without changing that logical
+line count.
+
+History contains only lines the user was present to see. `irc_leave` removes
+presence on a normal exit, and heartbeat expiry covers closed SSH sessions.
+No offline IRC inbox or unread counter is maintained.
 
 ## Health and logs
 
@@ -110,6 +127,10 @@ sudo journalctl -u cataclysmbbs.service | grep '"request_id":"abc123"'
 If a member sees a socket permission error immediately after enrollment, they
 must exit the old SSH session and reconnect. The client diagnoses this stale
 group-session case explicitly.
+
+Routine IRC heartbeat requests are intentionally absent from normal journal
+output. Explicit enter/list/refresh actions and join/send/settings/leave
+operations are logged with user and safe context; message bodies are excluded.
 
 ## Backup
 
