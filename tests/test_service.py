@@ -50,11 +50,18 @@ class ServiceTests(unittest.TestCase):
         ping = self.client.call("ping")
         self.assertEqual(ping["service"], "cataclysmbbs")
         self.assertEqual(ping["username"], expected_user)
-        snapshot = build_home_snapshot(self.client.call("home"), 100, 30)
+        home = self.client.call("home")
+        snapshot = build_home_snapshot(home, 100, 30)
         self.assertIn("CataclysmBBS", snapshot)
         self.assertIn("[P]rivate", snapshot)
         self.assertIn("[I]RC", snapshot)
+        self.assertIn("ALL READ", snapshot)
+        self.assertNotIn("[A]dmin", snapshot)
         self.assertIn("General Transmission", snapshot)
+        home["profile"]["role"] = "admin"
+        admin_snapshot = build_home_snapshot(home, 100, 30)
+        self.assertIn("[A]dmin", admin_snapshot)
+        self.assertNotIn("[O]perator", admin_snapshot)
 
 class UtilityTests(unittest.TestCase):
     def test_public_key_paste_normalization_and_validation(self) -> None:

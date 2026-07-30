@@ -10,7 +10,7 @@ All notable changes to CataclysmBBS are recorded here.
   screen restricted to OS-authenticated BBS users.
 - Seeded `#lobby`, `#tech`, and `#after-dark` channels; named channel creation;
   online nick list; timestamps; `/me`; `/join`; `/clear`; `/help`; `/quit`;
-  and `/list` channel listing.
+  and `[L]ist` channel selection.
 - `[S]ettings` for 25–500 auto-loaded history lines (500 by default),
   timestamps, nick-list visibility, and audible `@mention` alerts.
 - Per-user, seen-only rolling chat history: no lines accumulate while a user is
@@ -19,6 +19,12 @@ All notable changes to CataclysmBBS are recorded here.
   timestamp and nickname.
 - User-attributed audit events for IRC entry, channel listing, manual refresh,
   join, send, settings, and leave without logging chat text.
+- Channel selection through `[L]ist`, avoiding a redundant Join menu and its
+  conflict with classic `j/k` scrolling.
+- Admin-only `[A]dmin` navigation replaces the old Operator label; attachment
+  and Transfer Center shortcuts were reassigned to keep first-letter commands
+  unambiguous.
+- Main forum rows now say `ALL READ` instead of the ambiguous `CLEAR`.
 
 ### Security
 
@@ -47,7 +53,7 @@ All notable changes to CataclysmBBS are recorded here.
 
 ### Added
 
-- Letter-driven Operator menu for deleting topics or replies and for adding,
+- Letter-driven Admin menu for deleting topics or replies and for adding,
   modifying, suspending, or deleting members.
 - OS-backed member creation with a dedicated multiline SSH-public-key paste
   box and restricted-shell option.
@@ -74,7 +80,7 @@ All notable changes to CataclysmBBS are recorded here.
 - Debian 13 ARM64 on Raspberry Pi with Python 3.13.
 - All 13 tests, including real Unix peer authentication and image-protocol
   byte validation.
-- Live keyboard flow for topic Save, Operator access, and SSH-key paste.
+- Live keyboard flow for topic Save, Admin access, and SSH-key paste.
 - Pre-upgrade backup, migrated live schema, service health, socket permissions,
   and structured request journal.
 

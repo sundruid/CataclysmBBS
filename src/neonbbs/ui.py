@@ -238,7 +238,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
     put(cursor + 2, 3, "CHANNELS")
     y = cursor + 3
     for forum in data["forums"]:
-        unread = f"{forum['unread']} NEW" if forum["unread"] else "CLEAR"
+        unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
         left = f" {forum['icon']} {forum['name']}"
         right = f"{forum['topics']}T {forum['posts']}P  {unread} "
         gap = max(1, width - 4 - len(left) - len(right))
@@ -260,7 +260,7 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
                 ),
             )
             y += 1
-    admin_item = " [O]perator" if profile.get("role") == "admin" else ""
+    admin_item = " [A]dmin" if profile.get("role") == "admin" else ""
     put(
         height - 2,
         2,
@@ -404,13 +404,13 @@ class App:
             standard = (
                 "[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch "
                 "[T]heme [H]elp"
-                + (" [O]perator" if is_admin else "")
+                + (" [A]dmin" if is_admin else "")
                 + " [Q]uit"
             )
         else:
             standard = (
                 "M Main I IRC P Mail U Users X Files S Find T Theme H Help"
-                + (" O Admin" if is_admin else "")
+                + (" A Admin" if is_admin else "")
                 + " Q Quit"
             )
         self.add(height - 3, 2, " " * (width - 4), context_attr)
@@ -503,7 +503,7 @@ class App:
             is_selected = index == self.selected
             attr = self.selected_attr if is_selected else self.primary
             marker = "▶" if is_selected else " "
-            unread = f"{forum['unread']} NEW" if forum["unread"] else "CLEAR"
+            unread = f"{forum['unread']} NEW" if forum["unread"] else "ALL READ"
             counts = f"{forum['topics']:>3} TOPICS  {forum['posts']:>4} POSTS  {unread:>7}"
             if width >= 86:
                 name_width = 28
@@ -599,7 +599,7 @@ class App:
         for line_number, (text, attr) in enumerate(all_lines[offset : offset + available]):
             self.add(4 + line_number, 4, clipped(text, card_width), attr, card_width)
         self.status(
-            "[↑↓] Select post  [R]eply  [A]ttach  [V]iew image  "
+            "[↑↓] Select post  [R]eply  [F]ile  [V]iew image  "
             "[D]ownload  [B]ack"
         )
 
@@ -690,8 +690,8 @@ class App:
                 width - 4,
             )
         self.status(
-            "[Space] Select  [G]lob  [U]pload  [D]ownload  "
-            "[V]iew  [A]ppearance  [R]efresh  [B]ack"
+            "[Space] Select  [F]ilter  [U]pload  [D]ownload  "
+            "[V]iew  [G]raphics  [R]efresh  [B]ack"
         )
 
     def draw_directory(self) -> None:
@@ -699,7 +699,7 @@ class App:
         self.border("USER DIRECTORY")
         users = self.data.get("users", [])
         self.selected = min(self.selected, max(0, len(users) - 1))
-        self.add(2, 3, f"{len(users)} REGISTERED OPERATORS", self.accent)
+        self.add(2, 3, f"{len(users)} REGISTERED USERS", self.accent)
         if width >= 78:
             self.add(4, 3, "  HANDLE                    ROLE        TOPICS  POSTS   LAST SIGNAL", self.accent)
         visible = max(1, height - 8)
@@ -921,14 +921,14 @@ class App:
                 self.screen.move(input_y, min(width - 2, 3 + len(prompt) + len(shown)))
             except curses.error:
                 pass
-            self.status("[Enter] Send line  [Esc] Letter menu  /list lists channels")
+            self.status("[Enter] Send line  [Esc] Letter menu")
         else:
             try:
                 curses.curs_set(0)
             except curses.error:
                 pass
             self.status(
-                "[C]hat  [J]oin  [L]ist  [S]ettings  [R]efresh  "
+                "[C]hat  [L]ist  [S]ettings  [R]efresh  "
                 "[↑↓] Scroll  [B]ack  [M]ain"
             )
 
@@ -1051,8 +1051,6 @@ class App:
         if pressed == "c":
             self.irc_input_mode = True
             self.irc_scroll = 0
-        elif pressed == "j":
-            self.irc_join_menu()
         elif pressed == "l":
             self.show_irc_channel_list()
         elif pressed == "s":
@@ -1079,18 +1077,13 @@ class App:
         if value.startswith("/"):
             command, _, argument = value.partition(" ")
             command = command.lower()
-            if command == "/list":
-                self.irc_input = ""
-                self.irc_input_mode = False
-                self.show_irc_channel_list()
-                return
             if command == "/join":
                 self.irc_input = ""
                 self.irc_input_mode = False
                 if argument.strip():
                     self._join_irc_channel(argument)
                 else:
-                    self.irc_join_menu()
+                    self.show_irc_channel_list()
                 return
             if command == "/settings":
                 self.irc_input = ""
@@ -1141,30 +1134,6 @@ class App:
         except ClientError as exc:
             self.set_message(f"JOIN FAILED: {exc}", True)
 
-    def irc_join_menu(self) -> None:
-        self.refresh_irc(force=True)
-        channels = self.irc_data.get("channels", [])
-        choices = [
-            f"#{item['name']}  ({item.get('members', 0)} online)  "
-            f"{clipped(item.get('topic', ''), 64)}"
-            for item in channels
-        ]
-        choices.append("[N]ame another channel")
-        selection = self.choose_from("JOIN IRC CHANNEL", choices)
-        if selection is None:
-            return
-        if selection == len(channels):
-            channel = self.prompt_line(
-                "JOIN IRC CHANNEL",
-                "CHANNEL NAME (# optional):",
-                33,
-                accept_label="Join",
-            )
-            if channel:
-                self._join_irc_channel(channel)
-        else:
-            self._join_irc_channel(str(channels[selection]["name"]))
-
     def show_irc_channel_list(self) -> None:
         self.refresh_irc(force=True, audit_action="list")
         channels = self.irc_data.get("channels", [])
@@ -1174,7 +1143,11 @@ class App:
             for item in channels
         ]
         choices.append("[B]ack")
-        self.choose_from(f"IRC CHANNELS // {len(channels)} LISTED", choices)
+        selection = self.choose_from(
+            f"IRC CHANNELS // ENTER SELECTS", choices
+        )
+        if selection is not None and selection < len(channels):
+            self._join_irc_channel(str(channels[selection]["name"]))
 
     def _save_irc_settings(self, settings: dict[str, Any]) -> bool:
         try:
@@ -1234,7 +1207,6 @@ class App:
         self.choose_from(
             "IRC COMMANDS",
             [
-                "/list              list available channels",
                 "/join #channel     join or create a channel",
                 "/me action         send an action line",
                 "/clear             clear this session's display",
@@ -1247,25 +1219,25 @@ class App:
 
     def draw_help(self) -> None:
         height, width = self.screen.getmaxyx()
-        self.border("OPERATOR MANUAL")
+        self.border("CATACLYSMBBS MANUAL")
         lines = [
             ("MOVEMENT", "↑/↓ or j/k selects; Enter opens; b returns."),
             ("POSTING", "n starts a topic; r replies to the selected post."),
             ("EDITOR", "Esc opens the letter menu: Save, Continue, or Discard."),
             ("UPLOAD", "From your post press x, then u for an absolute path or wildcard."),
-            ("DOWNLOAD", "In Xfer use Space or g to select files, then d to export them."),
+            ("DOWNLOAD", "In Xfer use Space or f to select files, then d to export them."),
             ("SFTP", "Move bytes from your computer in a second terminal with: sftp pi"),
-            ("MEDIA", "Press v on an image; a selects text, Kitty, iTerm2, or Sixel mode."),
+            ("MEDIA", "Press v on an image; g selects text, Kitty, iTerm2, or Sixel mode."),
             ("SEARCH", "Press / from the main, forum, or search screen."),
             (
                 "IRC",
-                "Press i for live chat. Use c to type, /list for channels, "
-                "j to join, and s for settings.",
+                "Press i for live chat. Use c to type, l to select a channel, "
+                "and s for settings.",
             ),
             ("PRIVATE", "Press p for private mail; n composes; r replies."),
             ("USERS", "Press u for the member directory; Enter sends private mail."),
             ("THEMES", "Press t for Neon, Amber, Cyan, Synthwave, Ice, or Red."),
-            ("ADMIN", "Administrators press o for topic, post, and user controls."),
+            ("ADMIN", "Administrators press a for topic, post, and user controls."),
             ("SECURITY", "Your SSH/OS identity is your board identity. Never share a key."),
             ("TERMINAL", "Resize at any time; CataclysmBBS redraws to the current window."),
             ("VERSION", f"CataclysmBBS {__version__}"),
@@ -1303,7 +1275,11 @@ class App:
         if self.view == "files":
             self.handle_transfer_key(key)
             return
-        if isinstance(key, str) and key.lower() == "o":
+        if (
+            isinstance(key, str)
+            and key.lower() == "a"
+            and self.home.get("profile", {}).get("role") == "admin"
+        ):
             self.open_admin()
             return
         if isinstance(key, str) and key.lower() == "m":
@@ -1360,7 +1336,7 @@ class App:
             self.reply()
         elif isinstance(key, str) and key.lower() == "r" and self.view == "message":
             self.reply_message()
-        elif isinstance(key, str) and key.lower() == "a" and self.view == "topic":
+        elif isinstance(key, str) and key.lower() == "f" and self.view == "topic":
             self.attach()
         elif isinstance(key, str) and key.lower() == "d" and self.view == "topic":
             self.download_attachment()
@@ -2160,7 +2136,7 @@ class App:
         pressed = key.lower()
         if pressed == "b":
             self.return_from_transfers()
-        elif pressed == "g":
+        elif pressed == "f":
             self.transfer_glob_select()
         elif pressed == "u":
             self.transfer_upload_paths()
@@ -2168,7 +2144,7 @@ class App:
             self.transfer_download_selected()
         elif pressed == "v" and attachments:
             self.view_attachment(attachments[self.selected])
-        elif pressed == "a":
+        elif pressed == "g":
             self.choose_image_mode()
         elif pressed == "i":
             self.open_irc()
@@ -2188,7 +2164,10 @@ class App:
         elif pressed == "h":
             self.previous_view = "files"
             self.view = "help"
-        elif pressed == "o":
+        elif (
+            pressed == "a"
+            and self.home.get("profile", {}).get("role") == "admin"
+        ):
             self.open_admin()
 
     def _home_confined_path(self, raw_path: str) -> Path:
@@ -2691,7 +2670,7 @@ class App:
             return
         role_choice = self.choose_from(
             "USER ROLE",
-            ["[M]ember", "[O]perator / moderator", "[A]dministrator"],
+            ["[M]ember", "[D]iscussion moderator", "[A]dministrator"],
         )
         if role_choice is None:
             return

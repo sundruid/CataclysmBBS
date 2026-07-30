@@ -19,7 +19,7 @@ It includes:
   aggregate progress indicators;
 - optional inline image viewing for Kitty, iTerm2, and Sixel terminals, with a
   safe text-only default;
-- an operator menu for topic/post deletion and OS-backed user administration;
+- an Admin menu for topic/post deletion and OS-backed user administration;
 - a responsive `curses` interface that works from compact terminals upward;
 - six per-user color schemes: neon green by default, plus amber phosphor,
   electric cyan, synthwave magenta, ice blue, and red alert;
@@ -43,11 +43,11 @@ Inside the board:
 - `Enter` opens a forum or topic.
 - The persistent footer uses classic first-letter navigation:
   `[M]ain [I]RC [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
-  Administrators also see `[O]perator`.
-- `n` creates a topic, `r` replies, and `a` attaches a file.
-- `x` opens the Transfer Center; `Space` selects multiple files and `g` selects
+  Only administrators see `[A]dmin`.
+- `n` creates a topic, `r` replies, and `f` attaches a file.
+- `x` opens the Transfer Center; `Space` selects multiple files and `f` selects
   attachment names using a wildcard.
-- `v` views an image using the saved display mode; `a` opens image Appearance
+- `v` views an image using the saved display mode; `g` opens Graphics
   settings from the Transfer Center.
 
 When composing a forum topic or reply, press `Esc`, then choose `[S]ave`,
@@ -61,9 +61,9 @@ client, not a gateway to public Internet IRC networks. The screen uses familiar
 `#channel`, `<nick>`, action-line, scrollback, and online-nick conventions.
 
 Press `c` to type a chat line; `Enter` sends it and `Esc` returns to the letter
-menu. Commands are:
+menu. Press `l` to open the channel list, then select a channel and press
+`Enter` to switch. Slash commands are:
 
-- `/list` — list channels and current online counts;
 - `/join #channel` — join an existing channel or create a valid new one;
 - `/me action` — send a classic IRC action line;
 - `/clear` — clear the current session display;
@@ -97,7 +97,7 @@ iTerm2 accepts the image formats supported by macOS; Sixel preview requires
 `/usr/bin/img2sixel` on the Pi. Unsupported formats and files over 8 MiB retain
 the normal download path without sending graphics escape sequences.
 
-Administrators press `o` for topic/post deletion and user controls. New-user
+Administrators press `a` for topic/post deletion and user controls. New-user
 creation includes a multiline SSH-public-key paste box. BBS deletion blocks
 future board access, deletes private messages involving the account, and
 preserves public content under `Deleted User`. Optional OS-account deletion

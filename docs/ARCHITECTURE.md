@@ -27,7 +27,7 @@ they never join the data-owner group.
 ## Components
 
 - `neonbbs.ui`: responsive curses screens, letter-driven composers, themes,
-  directory, mailbox, IRC-style chat, operator console, batch transfers, and
+  directory, mailbox, IRC-style chat, admin console, batch transfers, and
   optional terminal image protocols.
 - `neonbbs.client`: Unix-socket protocol, chunked upload/download, and checksum
   verification.
