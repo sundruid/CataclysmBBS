@@ -96,11 +96,31 @@ class UtilityTests(unittest.TestCase):
 
     def test_custom_banner_keeps_small_cataclysm_branding(self) -> None:
         banner = render_board_banner("Radio Ranch", 100)
-        self.assertEqual(len(banner), 6)
-        self.assertEqual(banner[-1].strip(), "CataclysmBBS")
+        self.assertGreaterEqual(len(banner), 6)
+        self.assertTrue(any("______" in line for line in banner))
+        self.assertIn("CataclysmBBS", banner[-1])
+        self.assertIn("SECURE SSH NODE", banner[-1])
+        self.assertLessEqual(max(len(line) for line in banner), 100)
         narrow = render_board_banner("Radio Ranch", 28)
         self.assertIn("Radio Ranch", "\n".join(narrow))
-        self.assertEqual(narrow[-1].strip(), "CataclysmBBS")
+        self.assertIn("CataclysmBBS", narrow[-1])
+        self.assertNotIn("…", "\n".join(narrow))
+        self.assertLessEqual(max(len(line) for line in narrow), 28)
+
+    def test_default_and_long_banners_are_width_aware(self) -> None:
+        default = render_board_banner("CataclysmBBS", 94)
+        self.assertEqual(len(default), 9)
+        self.assertEqual(max(len(line) for line in default), 68)
+        self.assertTrue(default[0].startswith(" _____"))
+        self.assertIn(r"\____/", "\n".join(default))
+        self.assertIn("CataclysmBBS // SECURE SSH NODE", default[-1])
+        self.assertLessEqual(max(len(line) for line in default), 94)
+
+        long_name = "A_Very-Long.BBS-Node-24"
+        long_banner = render_board_banner(long_name, 94)
+        self.assertIn(long_name, "\n".join(long_banner))
+        self.assertIn("CataclysmBBS", long_banner[-1])
+        self.assertLessEqual(max(len(line) for line in long_banner), 94)
 
     def test_public_key_paste_normalization_and_validation(self) -> None:
         pasted = "ssh-ed25519   AAAAC3NzaC1lZDI1NTE5AAAAIGExampleKey==\n alice@laptop"

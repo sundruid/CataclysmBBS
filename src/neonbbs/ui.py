@@ -14,7 +14,7 @@ import sys
 import tempfile
 import textwrap
 import time
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 from typing import Any
 
@@ -79,78 +79,194 @@ SSH_PUBLIC_KEY_RE = re.compile(
     r"\s+[A-Za-z0-9+/=]+(?:\s+.*)?$"
 )
 
-BLOCK_FONT_RAW = {
-    "A": ".###./#...#/#####/#...#/#...#",
-    "B": "####./#...#/####./#...#/####.",
-    "C": ".####/#..../#..../#..../.####",
-    "D": "####./#...#/#...#/#...#/####.",
-    "E": "#####/#..../####./#..../#####",
-    "F": "#####/#..../####./#..../#....",
-    "G": ".####/#..../#.###/#...#/.###.",
-    "H": "#...#/#...#/#####/#...#/#...#",
-    "I": "#####/..#../..#../..#../#####",
-    "J": "..###/...#./...#./#..#./.##..",
-    "K": "#...#/#..#./###../#..#./#...#",
-    "L": "#..../#..../#..../#..../#####",
-    "M": "#...#/##.##/#.#.#/#...#/#...#",
-    "N": "#...#/##..#/#.#.#/#..##/#...#",
-    "O": ".###./#...#/#...#/#...#/.###.",
-    "P": "####./#...#/####./#..../#....",
-    "Q": ".###./#...#/#.#.#/#..##/.####",
-    "R": "####./#...#/####./#..#./#...#",
-    "S": ".####/#..../.###./....#/####.",
-    "T": "#####/..#../..#../..#../..#..",
-    "U": "#...#/#...#/#...#/#...#/.###.",
-    "V": "#...#/#...#/#...#/.#.#./..#..",
-    "W": "#...#/#...#/#.#.#/##.##/#...#",
-    "X": "#...#/.#.#./..#../.#.#./#...#",
-    "Y": "#...#/.#.#./..#../..#../..#..",
-    "Z": "#####/...#./..#../.#.../#####",
-    "0": ".###./#..##/#.#.#/##..#/.###.",
-    "1": "..#../.##../..#../..#../.###.",
-    "2": ".###./#...#/...#./..#../#####",
-    "3": "####./....#/..##./....#/####.",
-    "4": "#..#./#..#./#####/...#./...#.",
-    "5": "#####/#..../####./....#/####.",
-    "6": ".###./#..../####./#...#/.###.",
-    "7": "#####/...#./..#../.#.../.#...",
-    "8": ".###./#...#/.###./#...#/.###.",
-    "9": ".###./#...#/.####/....#/.###.",
-    " ": "...../...../...../...../.....",
-    "-": "...../...../#####/...../.....",
-    "_": "...../...../...../...../#####",
-    ".": "...../...../...../..##./..##.",
-}
-BLOCK_FONT = {
-    character: tuple(pattern.split("/"))
-    for character, pattern in BLOCK_FONT_RAW.items()
-}
+FIGLET_ASSET_DIR = Path(__file__).with_name("assets")
+
+
+@lru_cache(maxsize=4)
+def load_figlet_font(
+    font_name: str,
+) -> tuple[str, int, dict[str, tuple[str, ...]]]:
+    """Load the printable-ASCII portion of a bundled FIGlet font."""
+
+    font_path = FIGLET_ASSET_DIR / f"{font_name}.flf"
+    lines = font_path.read_text(encoding="utf-8").splitlines()
+    if not lines or not lines[0].startswith("flf2a"):
+        raise ValueError(f"invalid FIGlet font: {font_name}")
+    header = lines[0].split()
+    hard_blank = header[0][-1]
+    height = int(header[1])
+    smush_mode = int(header[4])
+    comment_lines = int(header[5])
+    position = 1 + comment_lines
+    glyphs: dict[str, tuple[str, ...]] = {}
+    for codepoint in range(32, 127):
+        rows: list[str] = []
+        for row_number in range(height):
+            encoded = lines[position]
+            position += 1
+            end_mark = encoded[-1]
+            decoded = encoded[:-1]
+            if row_number == height - 1 and decoded.endswith(end_mark):
+                decoded = decoded[:-1]
+            rows.append(decoded)
+        glyphs[chr(codepoint)] = tuple(rows)
+    return hard_blank, smush_mode, glyphs
+
+
+def smush_figlet_characters(
+    left: str,
+    right: str,
+    hard_blank: str,
+    smush_mode: int,
+) -> str | None:
+    """Apply the bundled fonts' classic FIGlet horizontal smushing rules."""
+
+    if left == " ":
+        return right
+    if right == " ":
+        return left
+    if left == hard_blank or right == hard_blank:
+        if left == right and smush_mode & 32:
+            return left
+        return None
+    if smush_mode & 1 and left == right:
+        return left
+    hierarchy = "|/\\[]{}()<>"
+    if smush_mode & 2:
+        if left == "_" and right in hierarchy:
+            return right
+        if right == "_" and left in hierarchy:
+            return left
+    if smush_mode & 4 and left in hierarchy and right in hierarchy:
+        classes = ("|", "/\\", "[]", "{}", "()", "<>")
+        left_class = next(
+            (index for index, characters in enumerate(classes) if left in characters),
+            -1,
+        )
+        right_class = next(
+            (index for index, characters in enumerate(classes) if right in characters),
+            -1,
+        )
+        if left_class != right_class:
+            return left if left_class > right_class else right
+    if smush_mode & 8 and left + right in {"[]", "][", "{}", "}{", "()", ")("}:
+        return "|"
+    return None
+
+
+def fit_figlet_glyph(
+    left: tuple[str, ...],
+    right: tuple[str, ...],
+    hard_blank: str,
+    smush_mode: int,
+) -> tuple[str, ...]:
+    """Kern and smush two FIGlet glyph runs using the font's own layout mode."""
+
+    if not left:
+        return right
+    left_width = max(len(row) for row in left)
+    right_width = max(len(row) for row in right)
+    padded_left = tuple(row.ljust(left_width) for row in left)
+    padded_right = tuple(row.ljust(right_width) for row in right)
+    row_overlaps: list[int] = []
+    for left_row, right_row in zip(padded_left, padded_right):
+        trailing = len(left_row) - len(left_row.rstrip(" "))
+        leading = len(right_row) - len(right_row.lstrip(" "))
+        row_overlap = trailing + leading
+        if trailing < left_width and leading < right_width:
+            left_boundary = left_row[left_width - trailing - 1]
+            right_boundary = right_row[leading]
+            if (
+                smush_figlet_characters(
+                    left_boundary,
+                    right_boundary,
+                    hard_blank,
+                    smush_mode,
+                )
+                is not None
+            ):
+                row_overlap += 1
+        row_overlaps.append(row_overlap)
+    overlap = min(
+        min(left_width, right_width),
+        min(row_overlaps, default=0),
+    )
+    fitted: list[str] = []
+    for left_row, right_row in zip(padded_left, padded_right):
+        combined = list(left_row + right_row[overlap:])
+        for index, character in enumerate(right_row[:overlap]):
+            target = left_width - overlap + index
+            merged = smush_figlet_characters(
+                combined[target],
+                character,
+                hard_blank,
+                smush_mode,
+            )
+            if merged is not None:
+                combined[target] = merged
+        fitted.append("".join(combined))
+    return tuple(fitted)
+
+
+def render_figlet_text(name: str, font_name: str) -> tuple[str, ...]:
+    hard_blank, smush_mode, glyphs = load_figlet_font(font_name)
+    rows: tuple[str, ...] = ()
+    fallback = glyphs["?"]
+    for character in name:
+        rows = fit_figlet_glyph(
+            rows,
+            glyphs.get(character, fallback),
+            hard_blank,
+            smush_mode,
+        )
+    cleaned = [
+        row.replace(hard_blank, " ").rstrip()
+        for row in rows
+    ]
+    while cleaned and not cleaned[0].strip():
+        cleaned.pop(0)
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+    return tuple(cleaned)
+
+
+def banner_branding(width: int) -> str:
+    label = " CataclysmBBS // SECURE SSH NODE "
+    if width < len(label) + 4:
+        return "CataclysmBBS".center(width)
+    remaining = width - len(label)
+    return "─" * (remaining // 2) + label + "─" * (remaining - remaining // 2)
+
+
+def compact_board_banner(name: str, max_width: int) -> tuple[str, ...]:
+    plate_width = max(18, min(max_width, max(len(name) + 8, 32)))
+    label = clipped(f"[ {name} ]", plate_width - 4)
+    brand_text = "CataclysmBBS // SSH"
+    if len(brand_text) > plate_width - 6:
+        brand_text = "CataclysmBBS"
+    brand = f" {brand_text} "
+    return (
+        "╭─" + label + "─" * max(0, plate_width - len(label) - 3) + "╮",
+        "╰─" + brand + "─" * max(0, plate_width - len(brand) - 3) + "╯",
+    )
 
 
 def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
-    """Render a saved board name while retaining CataclysmBBS branding."""
+    """Render polished, width-aware terminal art plus permanent branding."""
 
     safe_name = name.strip() or "CataclysmBBS"
-    glyphs = [BLOCK_FONT.get(character, BLOCK_FONT["."]) for character in safe_name.upper()]
-    art_width = max(1, len(glyphs) * 6 - 1)
-    if art_width <= max_width:
-        art = tuple(
-            " ".join(glyph[row].replace("#", "█").replace(".", " ") for glyph in glyphs)
-            for row in range(5)
-        )
-        branding = "CataclysmBBS".center(art_width)
-        return (*art, branding)
-    box_width = max(18, min(max_width, len(safe_name) + 6))
-    inner_width = max(1, box_width - 2)
-    title = clipped(safe_name, inner_width).center(inner_width)
-    return (
-        "┌" + "─" * inner_width + "┐",
-        "│" + " " * inner_width + "│",
-        "│" + title + "│",
-        "│" + " " * inner_width + "│",
-        "└" + "─" * inner_width + "┘",
-        "CataclysmBBS".center(box_width),
-    )
+    for font_name in ("doom", "small"):
+        try:
+            art = render_figlet_text(safe_name, font_name)
+        except (OSError, UnicodeError, ValueError, IndexError):
+            continue
+        if art and max(len(line) for line in art) <= max_width:
+            art_width = max(len(line) for line in art)
+            canvas_width = max(art_width, min(max_width, 42))
+            left_padding = " " * ((canvas_width - art_width) // 2)
+            centered = tuple(left_padding + line for line in art)
+            return (*centered, banner_branding(canvas_width))
+    return compact_board_banner(safe_name, max_width)
 
 
 def clipped(value: Any, width: int) -> str:
@@ -282,9 +398,10 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
     put(height - 1, 0, "└" + "─" * (width - 2) + "┘")
     board_name = data.get("board", {}).get("banner_name", "CataclysmBBS")
     if width >= 82 and height >= 25:
-        for index, line in enumerate(render_board_banner(board_name, width - 6)):
+        logo = render_board_banner(board_name, width - 6)
+        for index, line in enumerate(logo):
             put(1 + index, 3, clipped(line, width - 6))
-        cursor = 7
+        cursor = len(logo) + 1
     else:
         put(1, 3, clipped(f"{board_name}  //  CataclysmBBS", width - 6))
         cursor = 3
@@ -545,13 +662,14 @@ class App:
         if width >= 88 and height >= 28:
             logo = render_board_banner(board_name, width - 6)
             for index, line in enumerate(logo):
-                self.add(cursor + index, 3, line, self.bright)
+                attr = self.accent if index == len(logo) - 1 else self.bright
+                self.add(cursor + index, 3, line, attr)
             if max(len(line) for line in logo) <= width - 36:
                 now = dt.datetime.now().astimezone()
                 self.add(2, width - 29, "╭─ SYSTEM CLOCK ─────────╮", self.accent)
                 self.add(3, width - 29, f"│ {now:%Y-%m-%d  %H:%M:%S} │", self.primary)
                 self.add(4, width - 29, "╰────────────────────────╯", self.accent)
-            cursor += 6
+            cursor += len(logo)
         else:
             compact = clipped(f"{board_name}  //  CataclysmBBS", width - 6)
             self.add(cursor, 3, compact, self.bright | curses.A_BOLD)
