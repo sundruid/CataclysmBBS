@@ -4,7 +4,7 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.0.0 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.1.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 It includes:
@@ -13,7 +13,11 @@ It includes:
 - private inbox/sent messaging with replies and per-user unread counts;
 - a member directory with roles and posting activity;
 - image, video, and general-file attachments up to an administrator-set limit;
-- SFTP-friendly per-user upload and download inboxes;
+- multi-file upload/download selection, full server paths, wildcards, and
+  aggregate progress indicators;
+- optional inline image viewing for Kitty, iTerm2, and Sixel terminals, with a
+  safe text-only default;
+- an operator menu for topic/post deletion and OS-backed user administration;
 - a responsive `curses` interface that works from compact terminals upward;
 - six per-user color schemes: neon green by default, plus amber phosphor,
   electric cyan, synthwave magenta, ice blue, and red alert;
@@ -36,9 +40,17 @@ Inside the board:
 - `↑/↓` or `j/k` selects an item.
 - `Enter` opens a forum or topic.
 - The persistent footer uses classic first-letter navigation:
-  `[M]ain [F]orums [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
+  `[M]ain [P]rivate [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
+  Administrators also see `[O]perator`.
 - `n` creates a topic, `r` replies, and `a` attaches a file.
-- `d` exports an attachment into `~/bbs-files/downloads`.
+- `x` opens the Transfer Center; `Space` selects multiple files and `g` selects
+  attachment names using a wildcard.
+- `v` views an image using the saved display mode; `i` changes the display
+  mode from the Transfer Center.
+
+When composing a forum topic or reply, press `Esc`, then choose `[S]ave`,
+`[C]ontinue`, or `[D]iscard`. Private-message composition uses the same
+letter-driven menu but labels the action `[S]end`.
 
 Upload a file from another computer:
 
@@ -47,13 +59,24 @@ sftp alice@your-pi
 sftp> put photo.jpg bbs-files/uploads/photo.jpg
 ```
 
-Then press `a` on one of your posts and choose the file. To retrieve somebody
-else's attachment, press `d`; CataclysmBBS safely copies it to
-`~/bbs-files/downloads`, where SFTP can fetch it.
+Then open one of your posts, press `x`, and press `u`. Enter a full path such as
+`/home/alice/bbs-files/uploads/photo.jpg` or a wildcard such as
+`/home/alice/bbs-files/uploads/*.jpg`. Choose one or more matches and watch the
+aggregate upload progress. Downloads use the same multi-select workflow and
+require a full destination directory under the logged-in user's home.
 
-Terminals do not have one universal image/video protocol, so CataclysmBBS shows
-media type, name, size, and checksum in the TUI. The original file is preserved
-for download.
+SSH itself has no universal image channel. CataclysmBBS therefore defaults to
+text-only metadata and lets each user explicitly select Kitty, iTerm2, or Sixel
+display. Press `v` to preview a selected image. Kitty preview accepts PNG;
+iTerm2 accepts the image formats supported by macOS; Sixel preview requires
+`/usr/bin/img2sixel` on the Pi. Unsupported formats and files over 8 MiB retain
+the normal download path without sending graphics escape sequences.
+
+Administrators press `o` for topic/post deletion and user controls. New-user
+creation includes a multiline SSH-public-key paste box. BBS deletion blocks
+future board access, deletes private messages involving the account, and
+preserves public content under `Deleted User`. Optional OS-account deletion
+preserves that user's home directory.
 
 ## Install
 
@@ -97,6 +120,10 @@ sudo bb-admin role alice moderator
 sudo bb-admin backup /var/backups/neonbbs
 sudo bb-admin health
 ```
+
+The installer grants only the enrolled administrator passwordless access to the
+two OS-account actions used by the TUI (`user-add` and `os-user-delete`). Board
+data administration stays on the peer-authenticated service API.
 
 ## Diagnostics and audit logs
 

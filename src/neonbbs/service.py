@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .core import BBSCore, BBSException
 
 
@@ -28,8 +29,12 @@ SAFE_CONTEXT_KEYS = {
     "attachment_id",
     "message_id",
     "recipient",
+    "target_username",
+    "role",
+    "active",
     "box",
     "theme",
+    "image_mode",
     "filename",
     "size",
     "mime_type",
@@ -191,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "event": "service_start",
-                "version": "1.0.0",
+                "version": __version__,
                 "socket": str(socket_path),
                 "database": str(args.database),
                 "max_upload_mb": args.max_upload_mb,

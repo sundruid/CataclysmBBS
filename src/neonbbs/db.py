@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS users (
         CHECK(role IN ('member', 'moderator', 'admin')),
     theme TEXT NOT NULL DEFAULT 'neon'
         CHECK(theme IN ('neon', 'amber', 'cyan', 'synthwave', 'ice', 'red')),
+    image_mode TEXT NOT NULL DEFAULT 'text'
+        CHECK(image_mode IN ('text', 'kitty', 'iterm2', 'sixel')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
     joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -81,6 +84,13 @@ CREATE TABLE IF NOT EXISTS private_messages (
     read_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS blocked_users (
+    username TEXT PRIMARY KEY,
+    blocked_by TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_topics_forum_updated
     ON topics(forum_id, pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_topic_created
@@ -120,6 +130,17 @@ def initialize(path: str | Path) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
         if "theme" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'neon'")
+        if "image_mode" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN image_mode TEXT NOT NULL DEFAULT 'text'")
+        if "active" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users(
+                username, display_name, role, theme, active
+            ) VALUES ('deleted_user', 'Deleted User', 'member', 'neon', 0)
+            """
+        )
         conn.executemany(
             """
             INSERT OR IGNORE INTO forums(slug, name, description, icon, sort_order)

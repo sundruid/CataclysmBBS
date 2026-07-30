@@ -31,6 +31,16 @@ class CoreTests(unittest.TestCase):
             {"forum_id": forum_id, "title": "First signal", "body": "Hello from Alice."},
         )
 
+    def make_admin(self, username: str = "alice") -> None:
+        conn = self.core._conn()
+        try:
+            conn.execute(
+                "UPDATE users SET role = 'admin', active = 1 WHERE username = ?",
+                (username,),
+            )
+        finally:
+            conn.close()
+
     def test_forums_topic_reply_and_unread(self) -> None:
         created = self.create_topic()
         self.core.handle(
@@ -50,6 +60,17 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.core.handle(self.bob, "home")["profile"]["theme"], "neon")
         with self.assertRaises(BBSException):
             self.core.handle(self.alice, "set_theme", {"theme": "invisible"})
+
+    def test_image_display_mode_is_per_user_and_validated(self) -> None:
+        self.assertEqual(self.core.handle(self.alice, "home")["profile"]["image_mode"], "text")
+        self.core.handle(self.alice, "set_image_mode", {"image_mode": "iterm2"})
+        self.assertEqual(
+            self.core.handle(self.alice, "home")["profile"]["image_mode"],
+            "iterm2",
+        )
+        self.assertEqual(self.core.handle(self.bob, "home")["profile"]["image_mode"], "text")
+        with self.assertRaises(BBSException):
+            self.core.handle(self.alice, "set_image_mode", {"image_mode": "auto"})
 
     def test_private_messages_and_directory(self) -> None:
         sent = self.core.handle(
@@ -97,6 +118,9 @@ class CoreTests(unittest.TestCase):
         result = self.core.handle(self.alice, "upload_finish", {"token": begin["token"]})
         self.assertEqual(result["filename"], "signal image.png")
         self.assertEqual(result["media_kind"], "image")
+        listing = self.core.handle(self.bob, "attachments")
+        self.assertEqual(listing["attachments"][0]["id"], result["attachment_id"])
+        self.assertEqual(listing["attachments"][0]["topic_title"], "First signal")
         download = self.core.handle(
             self.bob,
             "download_chunk",
@@ -122,6 +146,118 @@ class CoreTests(unittest.TestCase):
     def test_filename_is_confined(self) -> None:
         self.assertEqual(safe_filename("../../etc/passwd"), "passwd")
         self.assertEqual(safe_filename("a\x00b?.mp4"), "ab_.mp4")
+
+    def test_admin_can_update_and_suspend_user_but_not_self(self) -> None:
+        self.make_admin()
+        result = self.core.handle(
+            self.alice,
+            "admin_update_user",
+            {
+                "target_username": self.bob,
+                "display_name": "Bob Operator",
+                "role": "moderator",
+                "active": False,
+            },
+        )
+        self.assertEqual(result["role"], "moderator")
+        self.assertEqual(result["active"], 0)
+        with self.assertRaisesRegex(BBSException, "suspended"):
+            self.core.handle(self.bob, "ping")
+        self.core.handle(
+            self.alice,
+            "admin_update_user",
+            {
+                "target_username": self.bob,
+                "display_name": "Bob Operator",
+                "role": "member",
+                "active": True,
+            },
+        )
+        self.assertEqual(self.core.handle(self.bob, "ping")["role"], "member")
+        with self.assertRaisesRegex(BBSException, "cannot demote"):
+            self.core.handle(
+                self.alice,
+                "admin_update_user",
+                {
+                    "target_username": self.alice,
+                    "display_name": "Alice",
+                    "role": "member",
+                    "active": True,
+                },
+            )
+
+    def test_admin_delete_post_and_topic_with_opening_post_guard(self) -> None:
+        self.make_admin()
+        created = self.create_topic()
+        reply = self.core.handle(
+            self.bob,
+            "reply",
+            {"topic_id": created["topic_id"], "body": "Removable reply."},
+        )
+        with self.assertRaisesRegex(BBSException, "opening post"):
+            self.core.handle(
+                self.alice,
+                "admin_delete_post",
+                {"post_id": created["post_id"]},
+            )
+        self.core.handle(
+            self.alice,
+            "admin_delete_post",
+            {"post_id": reply["post_id"]},
+        )
+        topic = self.core.handle(
+            self.alice, "topic", {"topic_id": created["topic_id"]}
+        )
+        self.assertEqual(len(topic["posts"]), 1)
+        self.core.handle(
+            self.alice,
+            "admin_delete_topic",
+            {"topic_id": created["topic_id"]},
+        )
+        with self.assertRaisesRegex(BBSException, "topic not found"):
+            self.core.handle(
+                self.alice, "topic", {"topic_id": created["topic_id"]}
+            )
+        with self.assertRaisesRegex(BBSException, "administrator"):
+            self.core.handle(
+                self.bob,
+                "admin_delete_topic",
+                {"topic_id": 999},
+            )
+
+    def test_admin_delete_user_blocks_login_and_preserves_public_content(self) -> None:
+        self.make_admin()
+        created = self.create_topic()
+        self.core.handle(
+            self.bob,
+            "reply",
+            {"topic_id": created["topic_id"], "body": "Keep this public reply."},
+        )
+        self.core.handle(
+            self.alice,
+            "send_message",
+            {"recipient": self.bob, "subject": "Private", "body": "Remove this."},
+        )
+        deleted = self.core.handle(
+            self.alice,
+            "admin_delete_user",
+            {"target_username": self.bob},
+        )
+        self.assertEqual(deleted["preserved"]["posts"], 1)
+        topic = self.core.handle(
+            self.alice, "topic", {"topic_id": created["topic_id"]}
+        )
+        self.assertEqual(topic["posts"][1]["author"], "deleted_user")
+        self.assertEqual(
+            self.core.handle(self.alice, "messages", {"box": "sent"})["messages"],
+            [],
+        )
+        with self.assertRaisesRegex(BBSException, "deleted or blocked"):
+            self.core.handle(self.bob, "ping")
+        directory = self.core.handle(self.alice, "directory")
+        self.assertNotIn(
+            "deleted_user", {user["username"] for user in directory["users"]}
+        )
 
 
 if __name__ == "__main__":
