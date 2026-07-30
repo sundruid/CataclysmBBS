@@ -10,6 +10,7 @@ import fnmatch
 import glob
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -2787,6 +2788,15 @@ class App:
         quiet_terminal[3] &= ~termios.ECHO
         curses.def_prog_mode()
         curses.endwin()
+
+        def read_terminal_line(limit: int, timeout: float) -> bytes:
+            readable, _, _ = select.select([input_fd], [], [], timeout)
+            if not readable:
+                raise ClientError(
+                    "ITERM2 DID NOT RESPOND; USE E FOR SFTP STAGING"
+                )
+            return input_stream.readline(limit)
+
         try:
             try:
                 termios.tcsetattr(input_fd, termios.TCSADRAIN, quiet_terminal)
@@ -2797,7 +2807,7 @@ class App:
                 )
                 output_stream.write(ITERM2_UPLOAD_REQUEST.encode("ascii"))
                 output_stream.flush()
-                status = input_stream.readline(64).strip()
+                status = read_terminal_line(64, 15).strip()
                 if status == b"abort":
                     raise ClientError("LOCAL FILE SELECTION CANCELLED")
                 if status != b"ok":
@@ -2819,7 +2829,7 @@ class App:
                 ) as archive:
                     archive_path = Path(archive.name)
                     while True:
-                        line = input_stream.readline(1024 * 1024)
+                        line = read_terminal_line(1024 * 1024, 120)
                         if line == b"":
                             raise ClientError(
                                 "ITERM2 UPLOAD ENDED BEFORE COMPLETION"

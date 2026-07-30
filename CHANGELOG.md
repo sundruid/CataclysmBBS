@@ -2,6 +2,14 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.4.1 — 2026-07-30
+
+### Fixed
+
+- Added bounded iTerm2 response and stream-idle timeouts so an unsupported or
+  interrupted terminal upload returns to the TUI with an SFTP fallback message
+  instead of waiting indefinitely.
+
 ## 1.4.0 — 2026-07-30
 
 ### Added

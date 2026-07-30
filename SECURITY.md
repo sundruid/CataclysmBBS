@@ -45,7 +45,8 @@ tokens, or uploaded media in a report.
   or Kitty transfer protocol. iTerm2 intake accepts regular files only,
   rejects unsafe paths and links, sanitizes names, removes partial files, and
   caps each received selection at 50 files and 1 GiB before normal attachment
-  checks.
+  checks. Unsupported and interrupted protocol sessions time out and restore
+  the curses display.
 - Terminal image viewing is opt-in, limited to image attachments of at most
   8 MiB, and uses a checksum-verified temporary copy. Text-only remains the
   default and download fallback.
