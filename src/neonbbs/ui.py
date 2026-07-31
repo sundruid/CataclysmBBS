@@ -238,10 +238,6 @@ def render_figlet_text(name: str, font_name: str) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def banner_branding() -> str:
-    return "CataclysmBBS // SECURE SSH NODE"
-
-
 def compact_board_banner(name: str, max_width: int) -> tuple[str, ...]:
     plate_width = max(18, min(max_width, max(len(name) + 8, 32)))
     label = clipped(f"[ {name} ]", plate_width - 4)
@@ -256,7 +252,7 @@ def compact_board_banner(name: str, max_width: int) -> tuple[str, ...]:
 
 
 def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
-    """Render polished, width-aware terminal art plus permanent branding."""
+    """Render polished, width-aware terminal art."""
 
     safe_name = name.strip() or "CataclysmBBS"
     for font_name in ("doom", "small"):
@@ -269,7 +265,7 @@ def render_board_banner(name: str, max_width: int) -> tuple[str, ...]:
             canvas_width = max(art_width, min(max_width, 42))
             left_padding = " " * ((canvas_width - art_width) // 2)
             centered = tuple(left_padding + line for line in art)
-            return (*centered, banner_branding())
+            return centered
     return compact_board_banner(safe_name, max_width)
 
 
@@ -293,6 +289,79 @@ def forum_count_columns(forum: dict[str, Any]) -> str:
         f"{int(forum['posts']):>4} POSTS  "
         f"{unread:>8}"
     )
+
+
+def clock_box_lines(now: dt.datetime) -> tuple[str, str, str]:
+    """Return a fixed-width clock box with perfectly aligned side walls."""
+
+    inner_width = 24
+    title = " SYSTEM CLOCK "
+    timestamp = f"{now:%Y-%m-%d  %H:%M:%S}"
+    return (
+        "╭" + title.center(inner_width, "─") + "╮",
+        "│" + timestamp.center(inner_width) + "│",
+        "╰" + "─" * inner_width + "╯",
+    )
+
+
+def home_list_windows(
+    forum_count: int,
+    recent_count: int,
+    selected: int,
+    available_rows: int,
+) -> tuple[int, int, int, int]:
+    """Allocate scrollable home rows across channels and recent signals."""
+
+    available_rows = max(0, available_rows)
+    if recent_count <= 0:
+        forum_capacity = min(forum_count, available_rows)
+        recent_capacity = 0
+    elif forum_count <= 0:
+        forum_capacity = 0
+        recent_capacity = min(recent_count, max(0, available_rows - 1))
+    elif available_rows < 3:
+        if selected < forum_count:
+            forum_capacity = min(forum_count, available_rows)
+            recent_capacity = 0
+        else:
+            forum_capacity = 0
+            recent_capacity = min(recent_count, available_rows)
+    elif forum_count + recent_count + 1 <= available_rows:
+        forum_capacity = forum_count
+        recent_capacity = recent_count
+    elif selected < forum_count:
+        forum_capacity = min(forum_count, max(1, available_rows - 2))
+        recent_capacity = min(
+            recent_count,
+            max(1, available_rows - forum_capacity - 1),
+        )
+    else:
+        forum_capacity = min(forum_count, max(1, available_rows // 3))
+        recent_capacity = min(
+            recent_count,
+            max(1, available_rows - forum_capacity - 1),
+        )
+
+    forum_selected = min(max(0, selected), max(0, forum_count - 1))
+    recent_selected = min(
+        max(0, selected - forum_count),
+        max(0, recent_count - 1),
+    )
+    forum_start = max(
+        0,
+        min(
+            forum_selected - forum_capacity // 2,
+            forum_count - forum_capacity,
+        ),
+    )
+    recent_start = max(
+        0,
+        min(
+            recent_selected - recent_capacity // 2,
+            recent_count - recent_capacity,
+        ),
+    )
+    return forum_start, forum_capacity, recent_start, recent_capacity
 
 
 def terminal_upload_mode(
@@ -508,7 +577,14 @@ def modal_window(function: Any) -> Any:
     return wrapped
 
 
-def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
+def build_home_snapshot(
+    data: dict[str, Any],
+    width: int,
+    height: int,
+    *,
+    selected: int = 0,
+    now: dt.datetime | None = None,
+) -> str:
     width = max(48, width)
     height = max(16, height)
     canvas = [[" " for _ in range(width)] for _ in range(height)]
@@ -526,14 +602,25 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
         put(y, 0, "│")
         put(y, width - 1, "│")
     put(height - 1, 0, "└" + "─" * (width - 2) + "┘")
+    put(0, 3, " CataclysmBBS // MAIN NODE ")
     board_name = data.get("board", {}).get("banner_name", "CataclysmBBS")
     if width >= 82 and height >= 25:
         logo = render_board_banner(board_name, width - 6)
         for index, line in enumerate(logo):
             put(1 + index, 3, clipped(line, width - 6))
+        if max(len(line) for line in logo) <= width - 36:
+            clock = clock_box_lines(now or dt.datetime.now().astimezone())
+            clock_x = width - len(clock[0]) - 3
+            for index, line in enumerate(clock):
+                put(2 + index, clock_x, line)
         cursor = len(logo) + 1
     else:
-        put(1, 3, clipped(f"{board_name}  //  CataclysmBBS", width - 6))
+        compact_name = (
+            board_name
+            if board_name.casefold() == "cataclysmbbs"
+            else f"{board_name}  //  CataclysmBBS"
+        )
+        put(1, 3, clipped(compact_name, width - 6))
         cursor = 3
     profile = data["profile"]
     stats = data["stats"]
@@ -547,26 +634,61 @@ def build_home_snapshot(data: dict[str, Any], width: int, height: int) -> str:
         ),
     )
     put(cursor + 1, 2, "├" + "─" * (width - 4) + "┤")
-    put(cursor + 2, 3, "CHANNELS")
-    y = cursor + 3
-    for forum in data["forums"]:
+    forums = data.get("forums", [])
+    recent = data.get("recent", [])
+    total_items = len(forums) + len(recent)
+    selected = min(max(0, selected), max(0, total_items - 1))
+    y = cursor + 2
+    available_rows = max(0, height - 3 - (y + 1))
+    forum_start, forum_capacity, recent_start, recent_capacity = (
+        home_list_windows(
+            len(forums),
+            len(recent),
+            selected,
+            available_rows,
+        )
+    )
+    channel_range = (
+        f"  {forum_start + 1}-{forum_start + forum_capacity}/{len(forums)}"
+        if forum_capacity < len(forums)
+        else ""
+    )
+    put(y, 3, f"CHANNEL MATRIX{channel_range}")
+    y += 1
+    for index, forum in enumerate(
+        forums[forum_start : forum_start + forum_capacity],
+        start=forum_start,
+    ):
+        marker = "▶" if index == selected else " "
         left = f" {forum['icon']} {forum['name']}"
         right = forum_count_columns(forum)
-        gap = max(1, width - 4 - len(left) - len(right))
-        put(y, 2, clipped(left + " " * gap + right, width - 4))
+        gap = max(1, width - 6 - len(left) - len(right))
+        put(
+            y,
+            2,
+            clipped(f" {marker}{left}" + " " * gap + right, width - 4),
+        )
         y += 1
-        if y >= height - 5:
-            break
-    if y < height - 3:
+    if recent and y < height - 3:
         put(y, 2, "├" + "─" * (width - 4) + "┤")
-        put(y + 1, 3, "LATEST SIGNALS")
-        y += 2
-        for topic in data["recent"][: max(0, height - y - 2)]:
+        recent_range = (
+            f"  {recent_start + 1}-{recent_start + recent_capacity}/{len(recent)}"
+            if recent_capacity < len(recent)
+            else ""
+        )
+        put(y, 4, f" LATEST SIGNALS{recent_range} ")
+        y += 1
+        for index, topic in enumerate(
+            recent[recent_start : recent_start + recent_capacity],
+            start=recent_start,
+        ):
+            marker = "▶" if len(forums) + index == selected else "›"
             put(
                 y,
                 3,
                 clipped(
-                    f"› {topic['title']}  // @{topic['author']}  [{topic['forum_name']}]",
+                    f"{marker} {topic['title']}  // @{topic['author']}  "
+                    f"[{topic['forum_name']}]",
                     width - 6,
                 ),
             )
@@ -791,16 +913,22 @@ class App:
         if width >= 88 and height >= 28:
             logo = render_board_banner(board_name, width - 6)
             for index, line in enumerate(logo):
-                attr = self.accent if index == len(logo) - 1 else self.bright
-                self.add(cursor + index, 3, line, attr)
+                self.add(cursor + index, 3, line, self.bright)
             if max(len(line) for line in logo) <= width - 36:
                 now = dt.datetime.now().astimezone()
-                self.add(2, width - 29, "╭─ SYSTEM CLOCK ─────────╮", self.accent)
-                self.add(3, width - 29, f"│ {now:%Y-%m-%d  %H:%M:%S} │", self.primary)
-                self.add(4, width - 29, "╰────────────────────────╯", self.accent)
+                clock = clock_box_lines(now)
+                clock_x = width - len(clock[0]) - 3
+                self.add(2, clock_x, clock[0], self.accent)
+                self.add(3, clock_x, clock[1], self.primary)
+                self.add(4, clock_x, clock[2], self.accent)
             cursor += len(logo)
         else:
-            compact = clipped(f"{board_name}  //  CataclysmBBS", width - 6)
+            compact_name = (
+                board_name
+                if board_name.casefold() == "cataclysmbbs"
+                else f"{board_name}  //  CataclysmBBS"
+            )
+            compact = clipped(compact_name, width - 6)
             self.add(cursor, 3, compact, self.bright | curses.A_BOLD)
             cursor += 2
         profile = self.home.get("profile", {})
@@ -817,9 +945,29 @@ class App:
         self.add(cursor, 3, "CHANNEL MATRIX", self.accent)
         cursor += 1
         forums = self.home.get("forums", [])
-        max_forums = max(1, min(len(forums), height - cursor - 7))
-        self.selected = min(self.selected, max(0, len(forums) - 1))
-        for index, forum in enumerate(forums[:max_forums]):
+        recent = self.home.get("recent", [])
+        total_items = len(forums) + len(recent)
+        self.selected = min(self.selected, max(0, total_items - 1))
+        available_rows = max(0, height - 3 - cursor)
+        forum_start, forum_capacity, recent_start, recent_capacity = (
+            home_list_windows(
+                len(forums),
+                len(recent),
+                self.selected,
+                available_rows,
+            )
+        )
+        if forum_capacity < len(forums):
+            self.add(
+                cursor - 1,
+                18,
+                f"{forum_start + 1}-{forum_start + forum_capacity}/{len(forums)}",
+                self.neutral,
+            )
+        for index, forum in enumerate(
+            forums[forum_start : forum_start + forum_capacity],
+            start=forum_start,
+        ):
             is_selected = index == self.selected
             attr = self.selected_attr if is_selected else self.primary
             marker = "▶" if is_selected else " "
@@ -840,17 +988,40 @@ class App:
                 available = max(1, counts_start - 2)
                 forum_label = f"{marker} {forum['icon']} {forum['name']}"
                 row = f" {clipped(forum_label, available).ljust(available)} {counts} "
-            self.add(cursor + index, 2, row.ljust(row_width), attr, row_width)
-        cursor += max_forums + 1
-        if cursor < height - 4:
+            row_y = cursor + index - forum_start
+            self.add(row_y, 2, row.ljust(row_width), attr, row_width)
+        cursor += forum_capacity
+        if recent and cursor < height - 3:
             self.hline(cursor, 2, width - 4, "─", self.primary)
             self.add(cursor, 4, " LATEST SIGNALS ", self.accent)
+            if recent_capacity < len(recent):
+                self.add(
+                    cursor,
+                    21,
+                    f"{recent_start + 1}-{recent_start + recent_capacity}/{len(recent)}",
+                    self.neutral,
+                )
             cursor += 1
-            for topic in self.home.get("recent", [])[: max(0, height - cursor - 3)]:
-                row = f" › {topic['title']}  // @{topic['author']}  [{topic['forum_name']}]"
-                self.add(cursor, 3, clipped(row, width - 6), self.primary)
+            for index, topic in enumerate(
+                recent[recent_start : recent_start + recent_capacity],
+                start=recent_start,
+            ):
+                is_selected = len(forums) + index == self.selected
+                attr = self.selected_attr if is_selected else self.primary
+                marker = "▶" if is_selected else "›"
+                row = (
+                    f" {marker} {topic['title']}  // @{topic['author']}  "
+                    f"[{topic['forum_name']}]"
+                )
+                self.add(
+                    cursor,
+                    2,
+                    clipped(row, width - 4).ljust(width - 4),
+                    attr,
+                    width - 4,
+                )
                 cursor += 1
-        self.status("[↑↓] Move  [Enter] Open forum  [N]ew topic")
+        self.status("[↑↓] Move through channels + signals  [Enter] Open  [N]ew topic")
 
     def draw_forum(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -1845,7 +2016,12 @@ class App:
 
     def max_selection(self) -> int:
         if self.view == "home":
-            return max(0, len(self.home.get("forums", [])) - 1)
+            return max(
+                0,
+                len(self.home.get("forums", []))
+                + len(self.home.get("recent", []))
+                - 1,
+            )
         if self.view == "forum":
             return max(0, len(self.data.get("topics", [])) - 1)
         if self.view == "topic":
@@ -1868,8 +2044,11 @@ class App:
         try:
             if self.view == "home":
                 forums = self.home.get("forums", [])
-                if forums:
+                recent = self.home.get("recent", [])
+                if self.selected < len(forums):
                     self.open_forum(forums[self.selected]["id"])
+                elif self.selected - len(forums) < len(recent):
+                    self.open_topic(recent[self.selected - len(forums)]["id"])
             elif self.view == "forum":
                 topics = self.data.get("topics", [])
                 if topics:
@@ -2200,7 +2379,18 @@ class App:
         if self.view == "home":
             if not forums:
                 return
-            forum_id = forums[self.selected]["id"]
+            if self.selected < len(forums):
+                forum_id = forums[self.selected]["id"]
+            else:
+                recent_index = self.selected - len(forums)
+                recent = self.home.get("recent", [])
+                if not 0 <= recent_index < len(recent):
+                    self.set_message("SELECT A CHANNEL OR SIGNAL FIRST", True)
+                    return
+                forum_id = recent[recent_index].get("forum_id")
+                if forum_id is None:
+                    self.set_message("SIGNAL HAS NO CHANNEL TARGET", True)
+                    return
         else:
             forum_id = self.data["forum"]["id"]
         title = self.prompt_line(

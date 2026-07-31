@@ -2,6 +2,21 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.5.0 — 2026-07-30
+
+### Improved
+
+- Made the home Channel Matrix and Latest Signals one continuous selectable
+  list. Up/down moves through both sections, Enter opens either a forum or a
+  recent topic, and compact windows scroll each section around the selection.
+- Added compact range indicators when a small terminal cannot show every
+  channel or recent signal at once.
+- Rebuilt the System Clock as a fixed 26-column component with centered
+  timestamp content and exactly aligned top, side, and bottom borders.
+- Removed the redundant `CataclysmBBS // SECURE SSH NODE` line beneath large
+  ASCII art. Permanent `CataclysmBBS` branding remains in the main frame.
+- Avoided duplicate `CataclysmBBS // CataclysmBBS` text in compact windows.
+
 ## 1.4.1 — 2026-07-30
 
 ### Fixed

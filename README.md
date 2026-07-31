@@ -4,7 +4,7 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.4.1 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.5.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 It includes:
@@ -22,8 +22,8 @@ It includes:
 - an Admin menu for complete forum/category, topic, post, banner, and
   OS-backed user administration;
 - an administrator-set board identity rendered with proportional, kerned
-  FIGlet terminal art and width-aware fallbacks, with permanent small
-  `CataclysmBBS` product branding beneath it;
+  FIGlet terminal art and width-aware fallbacks, with permanent
+  `CataclysmBBS` product branding in the main frame;
 - a responsive `curses` interface that works from compact terminals upward;
 - six per-user color schemes: neon green by default, plus amber phosphor,
   electric cyan, synthwave magenta, ice blue, and red alert;
@@ -44,7 +44,8 @@ bb
 Inside the board:
 
 - `↑/↓` or `j/k` selects an item.
-- `Enter` opens a forum or topic.
+- On Overview, the selection moves continuously through Channel Matrix and
+  Latest Signals; `Enter` opens the highlighted forum or recent topic.
 - The persistent footer uses classic first-letter navigation:
   `[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
   Only administrators see `[A]dmin`.

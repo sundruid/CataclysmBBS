@@ -207,7 +207,8 @@ class BBSCore:
             dict(row)
             for row in conn.execute(
                 """
-                SELECT t.id, t.title, t.author, t.updated_at, f.name AS forum_name,
+                SELECT t.id, t.forum_id, t.title, t.author, t.updated_at,
+                       f.name AS forum_name,
                        COUNT(p.id) - 1 AS replies
                   FROM topics t
                   JOIN forums f ON f.id = t.forum_id

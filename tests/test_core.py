@@ -53,6 +53,10 @@ class CoreTests(unittest.TestCase):
         home = self.core.handle(self.alice, "home")
         self.assertEqual(home["stats"]["topics"], 1)
         self.assertEqual(home["stats"]["posts"], 2)
+        self.assertEqual(
+            home["recent"][0]["forum_id"],
+            topic["topic"]["forum_id"],
+        )
 
     def test_themes_are_per_user(self) -> None:
         self.core.handle(self.alice, "set_theme", {"theme": "synthwave"})

@@ -90,7 +90,7 @@ The primary entities are users, blocked users, board settings, forums, topics,
 posts, topic reads, attachments, private messages, IRC
 channels/messages/presence, and per-user IRC history. The global board setting
 stores the customizable large banner name; the UI always adds the immutable
-small `CataclysmBBS` brand. Per-user theme, image display mode, current chat
+`CataclysmBBS` brand to the main frame. Per-user theme, image display mode, current chat
 channel, and chat presentation settings are stored on the user row.
 
 Posts explicitly mark the one opening post for each topic. A migration marks
