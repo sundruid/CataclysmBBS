@@ -99,4 +99,5 @@
   <text x="42" y="1514" class="mono green small">[↑↓] Move through channels + signals  [Enter] Open  [N]ew topic</text>
   <rect x="28" y="1530" width="1544" height="34" fill="#75c57e"/>
   <text x="44" y="1554" class="mono ink label">[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [A]dmin [Q]uit</text>
+  <text x="1548" y="1554" text-anchor="end" class="mono ink label">v1.6.1</text>
 </svg>

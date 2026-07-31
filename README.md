@@ -4,7 +4,7 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.6.0 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.6.1 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 ## What it looks like
@@ -66,7 +66,8 @@ Inside the board:
   and always lands on real content.
 - The persistent footer uses classic first-letter navigation:
   `[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
-  Only administrators see `[A]dmin`.
+  Only administrators see `[A]dmin`; the running version stays visible at the
+  far-right edge of the footer bar.
 - `n` creates a topic, `r` replies, and `f` attaches a file.
 - `x` opens the Transfer Center; `Space` selects multiple files and `f` selects
   attachment names using a wildcard.
@@ -136,6 +137,9 @@ top-level forum categories, including their Overview descriptions; add, rename,
 move, or delete topics; add, edit, move, or delete posts; change the board's
 large banner name with `[I]dentity`; or manage users. `[B]ack` consistently
 returns to the previous screen.
+Forum `[E]dit` opens one dialog with Name and Overview Description visible
+together. Use Tab or the arrow keys to switch fields, then Esc for
+`[S]ave`, `[C]ontinue`, or `[B]ack`.
 Opening posts cannot be moved or deleted separately—move or delete their topic
 instead. Category and content deletion requires typed confirmation, and the
 final forum cannot be deleted.
@@ -145,6 +149,8 @@ topic, post, mail, file, user, banner, and IRC-presence changes identify only
 the affected resources; each client reloads its visible affected screen and
 coalesces bursts into one redraw. Idle clients issue no periodic screen or
 counter requests, which keeps slow SSH links responsive.
+An OS pipe wakes the blocked curses input loop as soon as an event arrives, so
+the updated screen is painted immediately without waiting for a keypress.
 
 New-user creation includes a multiline SSH-public-key paste box. BBS deletion
 blocks future board access, deletes private messages involving the account, and

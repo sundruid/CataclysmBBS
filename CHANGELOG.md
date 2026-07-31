@@ -2,6 +2,22 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.6.1 — 2026-07-30
+
+### Fixed
+
+- Replaced the unreliable cross-thread curses wake-up with an OS pipe and
+  `select()`, so pushed BBS updates repaint immediately without a keypress or
+  periodic polling.
+- Replaced the sequential forum name and description prompts with one editor
+  that shows both fields together and provides `[S]ave`, `[C]ontinue`, and
+  `[B]ack`.
+
+### Added
+
+- Added the running CataclysmBBS version at the far-right edge of every footer
+  color bar.
+
 ## 1.6.0 — 2026-07-30
 
 ### Added

@@ -13,6 +13,7 @@ import queue
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -27,9 +28,6 @@ from typing import Any
 
 from . import __version__
 from .client import BBSClient, ClientError
-
-
-EVENT_WAKE_KEY = "\x00"
 
 
 THEMES: dict[str, dict[str, Any]] = {
@@ -719,15 +717,18 @@ def build_home_snapshot(
             )
             y += 1
     admin_item = " [A]dmin" if profile.get("role") == "admin" else ""
+    footer_text = (
+        " [O]verview [I]RC [M]ail [U]sers [X]fers [S]earch "
+        f"[T]heme [H]elp{admin_item} [Q]uit "
+    )
+    version_label = f"v{__version__}"
+    version_x = width - 2 - len(version_label)
     put(
         height - 2,
         2,
-        clipped(
-            " [O]verview [I]RC [M]ail [U]sers [X]fers [S]earch "
-            f"[T]heme [H]elp{admin_item} [Q]uit ",
-            width - 4,
-        ),
+        clipped(footer_text, max(0, version_x - 3)),
     )
+    put(height - 2, version_x, version_label)
     return "\n".join("".join(row).rstrip() for row in canvas)
 
 
@@ -761,6 +762,9 @@ class App:
             queue.SimpleQueue()
         )
         self.event_thread: threading.Thread | None = None
+        self.event_read_fd, self.event_write_fd = os.pipe()
+        os.set_blocking(self.event_read_fd, False)
+        os.set_blocking(self.event_write_fd, False)
         self.uploads_dir = Path.home() / "bbs-files" / "uploads"
         self.downloads_dir = Path.home() / "bbs-files" / "downloads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -780,24 +784,54 @@ class App:
             pass
         self.refresh_home()
         self.start_event_stream()
+        input_fd = sys.stdin.fileno()
+        previous_wakeup_fd: int | None = None
+        try:
+            previous_wakeup_fd = signal.set_wakeup_fd(
+                self.event_write_fd
+            )
+        except (OSError, ValueError):
+            previous_wakeup_fd = None
+        self.screen.nodelay(True)
         try:
             while self.running:
                 self.process_server_events()
                 self.apply_theme()
                 self.draw()
-                self.screen.timeout(-1)
                 try:
                     key = self.screen.get_wch()
                 except curses.error:
+                    key = None
+                if key is not None:
+                    self.handle_key(key)
                     continue
-                self.handle_key(key)
+                try:
+                    readable, _, _ = select.select(
+                        [input_fd, self.event_read_fd],
+                        [],
+                        [],
+                    )
+                except (InterruptedError, OSError):
+                    continue
+                if self.event_read_fd in readable:
+                    self.drain_event_wake()
+                    continue
+                # stdin is readable; loop once so curses can decode the key
+                # without blocking the event descriptor.
         finally:
+            if previous_wakeup_fd is not None:
+                try:
+                    signal.set_wakeup_fd(previous_wakeup_fd)
+                except (OSError, ValueError):
+                    pass
             if self.irc_data:
                 try:
                     self.client.call("irc_leave")
                 except ClientError:
                     pass
             self.stop_event_stream()
+            os.close(self.event_read_fd)
+            os.close(self.event_write_fd)
 
     def apply_theme(self) -> None:
         theme = THEMES.get(self.theme, THEMES["neon"])
@@ -885,7 +919,23 @@ class App:
         self.add(height - 3, 2, " " * (width - 4), context_attr)
         self.add(height - 3, 2, clipped(f" {context} ", width - 4), context_attr)
         self.add(height - 2, 2, " " * (width - 4), self.selected_attr)
-        self.add(height - 2, 2, clipped(f" {standard} ", width - 4), self.selected_attr)
+        version_label = f"v{__version__}"
+        version_x = max(2, width - 2 - len(version_label))
+        menu_width = max(0, version_x - 3)
+        self.add(
+            height - 2,
+            2,
+            clipped(f" {standard} ", menu_width),
+            self.selected_attr,
+            menu_width,
+        )
+        self.add(
+            height - 2,
+            version_x,
+            version_label,
+            self.selected_attr,
+            len(version_label),
+        )
 
     def set_message(self, message: str, error: bool = False) -> None:
         self.message = message
@@ -933,9 +983,19 @@ class App:
     def queue_server_event(self, event: dict[str, Any]) -> None:
         self.server_events.put(event)
         try:
-            curses.ungetch(ord(EVENT_WAKE_KEY))
-        except curses.error:
+            os.write(self.event_write_fd, b"U")
+        except (BlockingIOError, OSError):
             pass
+
+    def drain_event_wake(self) -> None:
+        while True:
+            try:
+                if not os.read(self.event_read_fd, 4096):
+                    return
+            except BlockingIOError:
+                return
+            except OSError:
+                return
 
     def process_server_events(self) -> None:
         resources: set[str] = set()
@@ -2218,9 +2278,6 @@ class App:
         self.status("[B]ack")
 
     def handle_key(self, key: Any) -> None:
-        if key == EVENT_WAKE_KEY or key == 0:
-            self.process_server_events()
-            return
         self.clear_message()
         height, width = self.screen.getmaxyx()
         if key == curses.KEY_RESIZE:
@@ -2502,6 +2559,248 @@ class App:
                 value = value[:-1]
             elif isinstance(key, str) and key.isprintable() and len(value) < max_length:
                 value += key
+
+    @modal_window
+    def forum_edit_dialog(
+        self,
+        forum: dict[str, Any],
+    ) -> tuple[str, str] | None:
+        height, width = self.screen.getmaxyx()
+        box_width = min(width - 4, 100)
+        box_height = min(height - 4, 16)
+        y, x = (height - box_height) // 2, (width - box_width) // 2
+        win = curses.newwin(box_height, box_width, y, x)
+        win.keypad(True)
+        values = [
+            str(forum.get("name", "")),
+            str(forum.get("description", "")),
+        ]
+        limits = [60, 200]
+        cursors = [len(values[0]), len(values[1])]
+        active = 0
+        form_error = ""
+        content_width = max(8, box_width - 6)
+        description_rows = max(1, box_height - 10)
+
+        def field_window(
+            value: str, cursor: int, field_width: int
+        ) -> tuple[str, int]:
+            start = max(
+                0,
+                min(
+                    cursor - field_width + 1,
+                    max(0, len(value) - field_width),
+                ),
+            )
+            return value[start : start + field_width], cursor - start
+
+        curses.curs_set(1)
+        try:
+            while True:
+                win.erase()
+                win.attron(self.primary)
+                win.box()
+                win.attroff(self.primary)
+                win.addnstr(
+                    0,
+                    3,
+                    f" EDIT FORUM #{forum.get('id', '?')} ",
+                    box_width - 6,
+                    self.bright,
+                )
+
+                name_marker = "▶" if active == 0 else " "
+                description_marker = "▶" if active == 1 else " "
+                win.addnstr(
+                    2,
+                    2,
+                    f"{name_marker} NAME",
+                    box_width - 4,
+                    self.accent if active == 0 else self.primary,
+                )
+                shown_name, name_cursor = field_window(
+                    values[0], cursors[0], content_width
+                )
+                name_attr = (
+                    self.selected_attr if active == 0 else self.primary
+                )
+                win.addnstr(
+                    3,
+                    3,
+                    shown_name.ljust(content_width),
+                    content_width,
+                    name_attr,
+                )
+
+                win.addnstr(
+                    5,
+                    2,
+                    f"{description_marker} OVERVIEW DESCRIPTION",
+                    box_width - 4,
+                    self.accent if active == 1 else self.primary,
+                )
+                description = values[1]
+                lines = [
+                    description[index : index + content_width]
+                    for index in range(0, len(description), content_width)
+                ] or [""]
+                if len(description) % content_width == 0:
+                    lines.append("")
+                description_line = cursors[1] // content_width
+                description_column = cursors[1] % content_width
+                visible_start = max(
+                    0, description_line - description_rows + 1
+                )
+                visible_lines = lines[
+                    visible_start : visible_start + description_rows
+                ]
+                description_attr = (
+                    self.selected_attr if active == 1 else self.primary
+                )
+                for row in range(description_rows):
+                    line = (
+                        visible_lines[row]
+                        if row < len(visible_lines)
+                        else ""
+                    )
+                    win.addnstr(
+                        6 + row,
+                        3,
+                        line.ljust(content_width),
+                        content_width,
+                        description_attr,
+                    )
+
+                if form_error:
+                    win.addnstr(
+                        box_height - 3,
+                        2,
+                        form_error,
+                        box_width - 4,
+                        curses.color_pair(5) | curses.A_BOLD,
+                    )
+                footer = (
+                    "[Tab/↑↓] Field  [←→] Cursor  "
+                    "[Esc] [S]ave / [C]ontinue / [B]ack"
+                    if box_width >= 76
+                    else "[Tab] Field  [Esc] [S]ave/[C]ontinue/[B]ack"
+                )
+                win.addnstr(
+                    box_height - 2,
+                    2,
+                    footer,
+                    box_width - 4,
+                    self.accent,
+                )
+
+                if active == 0:
+                    cursor_y = 3
+                    cursor_x = 3 + min(
+                        name_cursor, content_width - 1
+                    )
+                else:
+                    cursor_y = (
+                        6 + description_line - visible_start
+                    )
+                    cursor_x = 3 + min(
+                        description_column, content_width - 1
+                    )
+                try:
+                    win.move(cursor_y, cursor_x)
+                except curses.error:
+                    pass
+                win.refresh()
+                key = win.get_wch()
+                form_error = ""
+
+                if key == "\x1b":
+                    curses.curs_set(0)
+                    action = self.choose_from(
+                        "EDIT FORUM",
+                        [
+                            "[S]ave changes",
+                            "[C]ontinue editing",
+                            "[B]ack without saving",
+                        ],
+                    )
+                    if action == 0:
+                        name = values[0].strip()
+                        description = values[1].strip()
+                        if name and description:
+                            return name, description
+                        form_error = (
+                            "NAME AND OVERVIEW DESCRIPTION ARE REQUIRED"
+                        )
+                    elif action == 2 or action is None:
+                        return None
+                    curses.curs_set(1)
+                    continue
+
+                if key in (
+                    "\t",
+                    curses.KEY_UP,
+                    curses.KEY_DOWN,
+                    "\n",
+                    "\r",
+                    curses.KEY_ENTER,
+                ):
+                    active = 1 - active
+                    continue
+                if key == curses.KEY_LEFT:
+                    cursors[active] = max(
+                        0, cursors[active] - 1
+                    )
+                    continue
+                if key == curses.KEY_RIGHT:
+                    cursors[active] = min(
+                        len(values[active]),
+                        cursors[active] + 1,
+                    )
+                    continue
+                if key == curses.KEY_HOME:
+                    cursors[active] = 0
+                    continue
+                if key == curses.KEY_END:
+                    cursors[active] = len(values[active])
+                    continue
+                if key in (
+                    curses.KEY_BACKSPACE,
+                    "\b",
+                    "\x7f",
+                ):
+                    cursor = cursors[active]
+                    if cursor:
+                        values[active] = (
+                            values[active][: cursor - 1]
+                            + values[active][cursor:]
+                        )
+                        cursors[active] -= 1
+                    continue
+                if key == curses.KEY_DC:
+                    cursor = cursors[active]
+                    values[active] = (
+                        values[active][:cursor]
+                        + values[active][cursor + 1 :]
+                    )
+                    continue
+                if key == "\x15":
+                    values[active] = ""
+                    cursors[active] = 0
+                    continue
+                if (
+                    isinstance(key, str)
+                    and key.isprintable()
+                    and len(values[active]) < limits[active]
+                ):
+                    cursor = cursors[active]
+                    values[active] = (
+                        values[active][:cursor]
+                        + key
+                        + values[active][cursor:]
+                    )
+                    cursors[active] += 1
+        finally:
+            curses.curs_set(0)
 
     @modal_window
     def paste_box(
@@ -3993,22 +4292,10 @@ class App:
         if forum is None:
             self.set_message("NO FORUM SELECTED", True)
             return
-        name = self.prompt_line(
-            "EDIT FORUM",
-            f"NAME FOR #{forum['id']}:",
-            60,
-            initial=forum["name"],
-        )
-        if not name:
+        edited = self.forum_edit_dialog(forum)
+        if edited is None:
             return
-        description = self.prompt_line(
-            "EDIT FORUM",
-            "OVERVIEW DESCRIPTION:",
-            200,
-            initial=forum["description"],
-        )
-        if not description:
-            return
+        name, description = edited
         try:
             result = self.client.call(
                 "admin_edit_forum",

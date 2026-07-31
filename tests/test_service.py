@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import io
+import os
 import pwd
+import queue
+import select
 import socket
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from neonbbs.client import BBSClient, ClientError
 from neonbbs.core import BBSCore
@@ -299,6 +304,9 @@ class UtilityTests(unittest.TestCase):
             self.assertTrue(blank_line.endswith("│"))
             self.assertEqual(blank_line.strip(" │"), "")
         self.assertIn("2 IRC", snapshot)
+        self.assertTrue(
+            snapshot.splitlines()[-2].endswith("v1.6.1 │")
+        )
 
         class Screen:
             @staticmethod
@@ -340,6 +348,266 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(app.view, "admin_status")
         App.handle_admin_status_key(app, "b")
         self.assertEqual(app.view, "admin")
+
+    def test_forum_edit_submits_name_and_description_together(
+        self,
+    ) -> None:
+        calls: list[tuple[str, dict[str, object]]] = []
+
+        class Client:
+            @staticmethod
+            def call(operation: str, **args: object) -> dict[str, object]:
+                calls.append((operation, args))
+                return {
+                    "name": args["name"],
+                    "description": args["description"],
+                }
+
+        app = App.__new__(App)
+        app.client = Client()
+        app.data = {
+            "forums": [
+                {
+                    "id": 7,
+                    "name": "Old Name",
+                    "description": "Old description",
+                }
+            ]
+        }
+        app.selected = 0
+        app.forum_edit_dialog = lambda _forum: (
+            "New Name",
+            "New Overview description",
+        )
+        opened: list[int] = []
+        app.open_admin_forums = lambda forum_id: opened.append(forum_id)
+        app.refresh_home = lambda: None
+        messages: list[str] = []
+        app.set_message = lambda message, error=False: messages.append(message)
+
+        App.admin_edit_forum(app)
+
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "admin_edit_forum",
+                    {
+                        "forum_id": 7,
+                        "name": "New Name",
+                        "description": "New Overview description",
+                    },
+                )
+            ],
+        )
+        self.assertEqual(opened, [7])
+        self.assertIn("UPDATED FORUM #7", messages[0])
+
+    def test_forum_edit_dialog_shows_and_edits_both_fields(
+        self,
+    ) -> None:
+        curses = __import__("curses")
+
+        class Screen:
+            @staticmethod
+            def getmaxyx() -> tuple[int, int]:
+                return 30, 110
+
+        class Window:
+            def __init__(self) -> None:
+                self.rows = [[" "] * 100 for _ in range(16)]
+                self.keys = iter(
+                    ["\t", "\x15", *"Edited overview", "\x1b"]
+                )
+
+            def keypad(self, _enabled: bool) -> None:
+                pass
+
+            def erase(self) -> None:
+                self.rows = [[" "] * 100 for _ in range(16)]
+
+            def attron(self, _attr: int) -> None:
+                pass
+
+            def attroff(self, _attr: int) -> None:
+                pass
+
+            def box(self) -> None:
+                pass
+
+            def addnstr(
+                self,
+                y: int,
+                x: int,
+                value: str,
+                length: int,
+                _attr: int,
+            ) -> None:
+                for index, character in enumerate(value[:length]):
+                    if 0 <= y < 16 and 0 <= x + index < 100:
+                        self.rows[y][x + index] = character
+
+            def move(self, _y: int, _x: int) -> None:
+                pass
+
+            def refresh(self) -> None:
+                pass
+
+            def get_wch(self) -> str:
+                return next(self.keys)
+
+        window = Window()
+        app = App.__new__(App)
+        app.screen = Screen()
+        app._modal_depth = 0
+        app.force_full_redraw = False
+        app.choose_from = lambda _title, _choices: 0
+        with (
+            mock.patch("neonbbs.ui.curses.newwin", return_value=window),
+            mock.patch("neonbbs.ui.curses.curs_set"),
+            mock.patch(
+                "neonbbs.ui.curses.color_pair", return_value=0
+            ),
+        ):
+            result = App.forum_edit_dialog(
+                app,
+                {
+                    "id": 7,
+                    "name": "Wrench & Wire",
+                    "description": "Old overview",
+                },
+            )
+
+        rendered = "\n".join("".join(row) for row in window.rows)
+        self.assertEqual(
+            result, ("Wrench & Wire", "Edited overview")
+        )
+        self.assertIn("NAME", rendered)
+        self.assertIn("OVERVIEW DESCRIPTION", rendered)
+        self.assertIn("Edited overview", rendered)
+        self.assertIn("[S]ave", rendered)
+        self.assertIn("[B]ack", rendered)
+
+    def test_server_event_pipe_wakes_blocked_ui_without_polling(
+        self,
+    ) -> None:
+        app = App.__new__(App)
+        app.server_events = queue.SimpleQueue()
+        app.event_read_fd, app.event_write_fd = os.pipe()
+        os.set_blocking(app.event_read_fd, False)
+        os.set_blocking(app.event_write_fd, False)
+        try:
+            App.queue_server_event(
+                app,
+                {
+                    "event": "update",
+                    "version": 9,
+                    "resources": ["home"],
+                },
+            )
+            readable, _, _ = select.select(
+                [app.event_read_fd], [], [], 0.5
+            )
+            self.assertEqual(readable, [app.event_read_fd])
+            App.drain_event_wake(app)
+            readable, _, _ = select.select(
+                [app.event_read_fd], [], [], 0
+            )
+            self.assertEqual(readable, [])
+            self.assertEqual(
+                app.server_events.get_nowait()["version"], 9
+            )
+        finally:
+            os.close(app.event_read_fd)
+            os.close(app.event_write_fd)
+
+    def test_blocked_main_loop_repaints_on_server_event_without_keypress(
+        self,
+    ) -> None:
+        curses = __import__("curses")
+
+        class Screen:
+            def __init__(self) -> None:
+                self.next_key: str | None = None
+
+            def keypad(self, _enabled: bool) -> None:
+                pass
+
+            def nodelay(self, _enabled: bool) -> None:
+                pass
+
+            def get_wch(self) -> str:
+                if self.next_key is None:
+                    raise curses.error
+                key, self.next_key = self.next_key, None
+                return key
+
+        screen = Screen()
+        app = App.__new__(App)
+        app.screen = screen
+        app.running = True
+        app.server_events = queue.SimpleQueue()
+        app.event_read_fd, app.event_write_fd = os.pipe()
+        os.set_blocking(app.event_read_fd, False)
+        os.set_blocking(app.event_write_fd, False)
+        app.irc_data = {}
+        app.apply_theme = lambda: None
+        app.refresh_home = lambda: None
+        app.refresh_visible_resources = lambda resources: setattr(
+            app, "refreshed_resources", resources
+        )
+        app.refreshed_resources = set()
+        app.draw_count = 0
+
+        def draw() -> None:
+            app.draw_count += 1
+            if app.refreshed_resources:
+                screen.next_key = "q"
+
+        app.draw = draw
+        app.handle_key = lambda key: setattr(app, "running", key != "q")
+
+        def start_event_stream() -> None:
+            def publish() -> None:
+                time.sleep(0.05)
+                App.queue_server_event(
+                    app,
+                    {
+                        "event": "update",
+                        "version": 10,
+                        "resources": ["home"],
+                    },
+                )
+
+            app.event_thread = threading.Thread(target=publish)
+            app.event_thread.start()
+
+        app.start_event_stream = start_event_stream
+        app.stop_event_stream = lambda: app.event_thread.join(timeout=1)
+        input_read_fd, input_write_fd = os.pipe()
+
+        class Input:
+            @staticmethod
+            def fileno() -> int:
+                return input_read_fd
+
+        started = time.monotonic()
+        try:
+            with (
+                mock.patch("neonbbs.ui.sys.stdin", Input()),
+                mock.patch("neonbbs.ui.curses.curs_set"),
+                mock.patch("neonbbs.ui.curses.noecho"),
+                mock.patch("neonbbs.ui.curses.cbreak"),
+                mock.patch("neonbbs.ui.curses.use_default_colors"),
+            ):
+                App.start(app)
+        finally:
+            os.close(input_read_fd)
+            os.close(input_write_fd)
+
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertGreaterEqual(app.draw_count, 2)
+        self.assertEqual(app.refreshed_resources, {"home"})
 
     def test_home_selection_continues_from_channels_into_recent_signals(
         self,
