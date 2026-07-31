@@ -15,8 +15,10 @@ from neonbbs.service import NeonServer, RequestHandler
 from neonbbs.ui import (
     App,
     build_home_snapshot,
+    clock_box_lines,
     extract_terminal_upload_archive,
     forum_count_columns,
+    home_list_windows,
     modal_window,
     normalize_public_key,
     render_board_banner,
@@ -167,6 +169,51 @@ class UtilityTests(unittest.TestCase):
         self.assertIn("ALL READ", snapshot)
         self.assertNotIn("ALL REA…", snapshot)
 
+    def test_clock_box_and_home_scroll_windows_stay_aligned(self) -> None:
+        clock = clock_box_lines(
+            __import__("datetime").datetime(2026, 7, 30, 17, 33, 11)
+        )
+        self.assertEqual({len(line) for line in clock}, {26})
+        self.assertTrue(all(line[0] in "╭│╰" for line in clock))
+        self.assertTrue(all(line[-1] in "╮│╯" for line in clock))
+        self.assertIn("2026-07-30  17:33:11", clock[1])
+
+        forum_start, forum_count, recent_start, recent_count = (
+            home_list_windows(5, 7, selected=8, available_rows=9)
+        )
+        self.assertLessEqual(forum_start, 4)
+        self.assertLess(4, forum_start + forum_count)
+        self.assertLessEqual(recent_start, 3)
+        self.assertLess(3, recent_start + recent_count)
+        self.assertLessEqual(forum_count + recent_count + 1, 9)
+
+    def test_home_selection_continues_from_channels_into_recent_signals(
+        self,
+    ) -> None:
+        class Client:
+            def call(self, operation: str, **args: int) -> dict[str, object]:
+                if operation != "topic" or args != {"topic_id": 77}:
+                    raise AssertionError((operation, args))
+                return {
+                    "topic": {"id": 77, "forum_id": 2},
+                    "posts": [],
+                }
+
+        app = App.__new__(App)
+        app.client = Client()
+        app.view = "home"
+        app.data = {}
+        app.selected = 2
+        app.topic_return = None
+        app.home = {
+            "forums": [{"id": 1}, {"id": 2}],
+            "recent": [{"id": 77, "forum_id": 2}],
+        }
+        self.assertEqual(App.max_selection(app), 2)
+        App.open_selected(app)
+        self.assertEqual(app.view, "topic")
+        self.assertEqual(app.data["topic"]["id"], 77)
+
     def test_back_from_topic_refreshes_forum_and_reselects_topic(self) -> None:
         class Client:
             def call(self, operation: str, **args: int) -> dict[str, object]:
@@ -196,12 +243,14 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(app.selected, 0)
         self.assertIsNone(app.topic_return)
 
-    def test_custom_banner_keeps_small_cataclysm_branding(self) -> None:
+    def test_custom_banner_uses_frame_branding_without_redundant_sublogo(
+        self,
+    ) -> None:
         banner = render_board_banner("Radio Ranch", 100)
         self.assertGreaterEqual(len(banner), 6)
         self.assertTrue(any("______" in line for line in banner))
-        self.assertIn("CataclysmBBS", banner[-1])
-        self.assertIn("SECURE SSH NODE", banner[-1])
+        self.assertNotIn("CataclysmBBS", "\n".join(banner))
+        self.assertNotIn("SECURE SSH NODE", "\n".join(banner))
         self.assertLessEqual(max(len(line) for line in banner), 100)
         narrow = render_board_banner("Radio Ranch", 28)
         self.assertIn("Radio Ranch", "\n".join(narrow))
@@ -211,18 +260,18 @@ class UtilityTests(unittest.TestCase):
 
     def test_default_and_long_banners_are_width_aware(self) -> None:
         default = render_board_banner("CataclysmBBS", 94)
-        self.assertEqual(len(default), 9)
+        self.assertEqual(len(default), 8)
         self.assertEqual(max(len(line) for line in default), 68)
         self.assertTrue(default[0].startswith(" _____"))
         self.assertIn(r"\____/", "\n".join(default))
-        self.assertEqual(default[-1], "CataclysmBBS // SECURE SSH NODE")
-        self.assertNotIn("─", default[-1])
+        self.assertNotIn("SECURE SSH NODE", "\n".join(default))
         self.assertLessEqual(max(len(line) for line in default), 94)
 
         long_name = "A_Very-Long.BBS-Node-24"
         long_banner = render_board_banner(long_name, 94)
         self.assertIn(long_name, "\n".join(long_banner))
-        self.assertIn("CataclysmBBS", long_banner[-1])
+        self.assertIn("CataclysmBBS", "\n".join(long_banner))
+        self.assertNotIn("SECURE SSH NODE", "\n".join(long_banner))
         self.assertLessEqual(max(len(line) for line in long_banner), 94)
 
     def test_public_key_paste_normalization_and_validation(self) -> None:
