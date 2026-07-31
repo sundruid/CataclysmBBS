@@ -9,6 +9,8 @@ All notable changes to CataclysmBBS are recorded here.
 - Replaced the unreliable cross-thread curses wake-up with an OS pipe and
   `select()`, so pushed BBS updates repaint immediately without a keypress or
   periodic polling.
+- Suppressed the harmless database-close race during event-stream shutdown, so
+  service and test shutdowns finish without a background traceback.
 - Replaced the sequential forum name and description prompts with one editor
   that shows both fields together and provides `[S]ave`, `[C]ontinue`, and
   `[B]ack`.

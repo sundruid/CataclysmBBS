@@ -6,6 +6,7 @@ import pwd
 import queue
 import select
 import socket
+import sqlite3
 import tarfile
 import tempfile
 import threading
@@ -116,6 +117,45 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(errors)
 
 class UtilityTests(unittest.TestCase):
+    def test_event_stream_ignores_database_shutdown_cleanup_race(
+        self,
+    ) -> None:
+        class Events:
+            version = 4
+
+            @staticmethod
+            def wait(_version: int, _timeout: float) -> dict[str, object]:
+                return {"event": "shutdown", "version": 4}
+
+            @staticmethod
+            def publish(_resources: set[str]) -> None:
+                raise AssertionError("shutdown cleanup must not publish")
+
+        class Core:
+            @staticmethod
+            def handle(
+                _username: str,
+                _operation: str,
+                _args: dict[str, object],
+            ) -> dict[str, object]:
+                raise sqlite3.OperationalError("database is closing")
+
+        handler = RequestHandler.__new__(RequestHandler)
+        handler.server = type(
+            "Server",
+            (),
+            {"events": Events(), "core": Core()},
+        )()
+        payloads: list[dict[str, object]] = []
+        handler.reply = lambda _ok, data=None, error=None: payloads.append(
+            data
+        )
+        handler.write_payload = lambda payload: payloads.append(payload)
+
+        handler.stream_events("ken")
+
+        self.assertEqual(payloads[-1]["event"], "shutdown")
+
     def test_event_broker_coalesces_low_bandwidth_notices(self) -> None:
         broker = EventBroker()
         broker.publish({"home", "forum"})
