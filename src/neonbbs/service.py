@@ -10,6 +10,7 @@ import pwd
 import secrets
 import socket
 import socketserver
+import sqlite3
 import struct
 import sys
 import threading
@@ -353,7 +354,7 @@ class RequestHandler(socketserver.StreamRequestHandler):
                 )
                 if result.get("_event_changed"):
                     self.server.events.publish({"home", "irc"})
-            except (BBSException, OSError):
+            except (BBSException, OSError, sqlite3.Error):
                 pass
 
     def write_payload(self, payload: dict[str, Any]) -> None:
