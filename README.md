@@ -247,4 +247,6 @@ The project intentionally uses only Python's standard library at runtime.
 - [Release history](CHANGELOG.md)
 - [Third-party font notices](THIRD_PARTY_NOTICES.md)
 
-CataclysmBBS is currently private software. See [LICENSE](LICENSE).
+CataclysmBBS is publicly viewable source code, but it is not open source:
+copyright remains with `sundruid` and all rights are reserved. See
+[LICENSE](LICENSE).
