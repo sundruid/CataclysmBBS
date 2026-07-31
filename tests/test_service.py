@@ -11,7 +11,7 @@ from pathlib import Path
 
 from neonbbs.client import BBSClient, ClientError
 from neonbbs.core import BBSCore
-from neonbbs.service import NeonServer, RequestHandler
+from neonbbs.service import EventBroker, NeonServer, RequestHandler
 from neonbbs.ui import (
     App,
     build_home_snapshot,
@@ -71,7 +71,60 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("[A]dmin", admin_snapshot)
         self.assertNotIn("[O]perator", admin_snapshot)
 
+    def test_event_stream_pushes_resource_scoped_updates(self) -> None:
+        ready = threading.Event()
+        updated = threading.Event()
+        events: list[dict[str, object]] = []
+        errors: list[Exception] = []
+
+        def callback(event: dict[str, object]) -> None:
+            events.append(event)
+            if event.get("event") == "ready":
+                ready.set()
+            if event.get("event") == "update":
+                updated.set()
+
+        def listen() -> None:
+            try:
+                self.client.stream_events(callback)
+            except Exception as exc:  # pragma: no cover - diagnostic capture
+                errors.append(exc)
+
+        listener = threading.Thread(target=listen, daemon=True)
+        listener.start()
+        self.assertTrue(ready.wait(2), "event stream did not become ready")
+        forum_id = self.client.call("home")["forums"][0]["id"]
+        self.client.call(
+            "new_topic",
+            forum_id=forum_id,
+            title="Event-driven signal",
+            body="No polling required.",
+        )
+        self.assertTrue(updated.wait(2), "update event was not pushed")
+        update = next(
+            event for event in events if event.get("event") == "update"
+        )
+        self.assertIn("home", update["resources"])
+        self.assertIn("forum", update["resources"])
+        self.client.close_event_stream()
+        listener.join(timeout=2)
+        self.assertFalse(errors)
+
 class UtilityTests(unittest.TestCase):
+    def test_event_broker_coalesces_low_bandwidth_notices(self) -> None:
+        broker = EventBroker()
+        broker.publish({"home", "forum"})
+        broker.publish({"home", "irc"})
+        event = broker.wait(0, 0)
+        self.assertIsNotNone(event)
+        self.assertEqual(event["version"], 2)
+        self.assertEqual(
+            set(event["resources"]),
+            {"home", "forum", "irc"},
+        )
+        broker.close()
+        self.assertEqual(broker.wait(2, 0)["event"], "shutdown")
+
     def test_terminal_upload_mode_detection(self) -> None:
         self.assertEqual(
             terminal_upload_mode({"LC_TERMINAL": "iTerm2"}),
@@ -185,7 +238,108 @@ class UtilityTests(unittest.TestCase):
         self.assertLess(4, forum_start + forum_count)
         self.assertLessEqual(recent_start, 3)
         self.assertLess(3, recent_start + recent_count)
-        self.assertLessEqual(forum_count + recent_count + 1, 9)
+        self.assertLessEqual(forum_count + recent_count + 3, 9)
+
+    def test_home_has_two_nonselectable_rows_before_latest_signals(
+        self,
+    ) -> None:
+        snapshot = build_home_snapshot(
+            {
+                "board": {"banner_name": "CataclysmBBS"},
+                "profile": {"username": "ken", "role": "admin"},
+                "stats": {
+                    "users": 2,
+                    "topics": 3,
+                    "posts": 4,
+                    "irc_users": 2,
+                },
+                "forums": [
+                    {
+                        "icon": "◆",
+                        "name": "General Transmission",
+                        "topics": 2,
+                        "posts": 3,
+                        "unread": 0,
+                    },
+                    {
+                        "icon": "⌁",
+                        "name": "Tech Lab",
+                        "topics": 1,
+                        "posts": 1,
+                        "unread": 0,
+                    },
+                ],
+                "recent": [
+                    {
+                        "id": 77,
+                        "title": "Fresh signal",
+                        "author": "ken",
+                        "forum_name": "Tech Lab",
+                    }
+                ],
+            },
+            110,
+            35,
+            selected=1,
+        )
+        lines = snapshot.splitlines()
+        latest_index = next(
+            index
+            for index, line in enumerate(lines)
+            if "LATEST SIGNALS" in line
+        )
+        tech_index = next(
+            index
+            for index, line in enumerate(lines)
+            if "Tech Lab" in line and "TOPICS" in line
+        )
+        self.assertEqual(latest_index - tech_index, 3)
+        for blank_line in lines[tech_index + 1 : tech_index + 3]:
+            self.assertTrue(blank_line.startswith("│"))
+            self.assertTrue(blank_line.endswith("│"))
+            self.assertEqual(blank_line.strip(" │"), "")
+        self.assertIn("2 IRC", snapshot)
+
+        class Screen:
+            @staticmethod
+            def getmaxyx() -> tuple[int, int]:
+                return 35, 110
+
+        app = App.__new__(App)
+        app.screen = Screen()
+        app.view = "home"
+        app.home = {
+            "profile": {"role": "admin"},
+            "forums": [{"id": 1}, {"id": 2}],
+            "recent": [{"id": 77}],
+        }
+        app.data = app.home
+        app.selected = 1
+        app.message = ""
+        app.message_error = False
+        app.running = True
+        App.handle_key(app, __import__("curses").KEY_DOWN)
+        self.assertEqual(app.selected, 2)
+        App.handle_key(app, __import__("curses").KEY_UP)
+        self.assertEqual(app.selected, 1)
+
+    def test_admin_banner_uses_i_and_b_goes_back(self) -> None:
+        app = App.__new__(App)
+        actions: list[str] = []
+        app.admin_set_banner = lambda: actions.append("identity")
+        app.return_from_admin = lambda: actions.append("back")
+        App.handle_admin_key(app, "i")
+        App.handle_admin_key(app, "b")
+        self.assertEqual(actions, ["identity", "back"])
+
+    def test_admin_status_is_a_live_page_with_back_navigation(self) -> None:
+        app = App.__new__(App)
+        app.home = {"stats": {"irc_users": 3}}
+        app.refresh_home = lambda: None
+        App.admin_board_status(app)
+        self.assertEqual(app.view, "admin_status")
+        App.handle_admin_status_key(app, "b")
+        self.assertEqual(app.view, "admin")
 
     def test_home_selection_continues_from_channels_into_recent_signals(
         self,

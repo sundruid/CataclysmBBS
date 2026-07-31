@@ -2,6 +2,28 @@
 
 All notable changes to CataclysmBBS are recorded here.
 
+## 1.6.0 — 2026-07-30
+
+### Added
+
+- Added a live IRC-participant count to the Overview status bar.
+- Added a low-bandwidth, authenticated server event stream for BBS-wide
+  updates. Connected clients receive small resource-scoped notices and refresh
+  only the affected visible screen without periodic state polling.
+- Added admin forum editing for both the category name and the Overview
+  description.
+
+### Improved
+
+- Replaced IRC's timer-based refresh with event-driven chat, channel, member,
+  and presence updates.
+- Added two non-selectable spacer rows between Channel Matrix and Latest
+  Signals. Arrow navigation continues directly between real items.
+- Changed Admin Banner Identity to `[I]dentity` and restored `[B]ack` on the
+  Admin page.
+- Coalesced bursts of server changes before redrawing to stay responsive over
+  low-bandwidth SSH connections.
+
 ## 1.5.0 — 2026-07-30
 
 ### Improved

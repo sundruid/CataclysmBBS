@@ -93,6 +93,14 @@ class BBSCore:
         self.upload_lock = threading.Lock()
         self.rates = RateLimiter()
         initialize(self.db_path)
+        # IRC presence belongs to live TUI sessions. A service restart has no
+        # surviving event streams, so any rows left by the previous process
+        # are stale.
+        conn = self._conn()
+        try:
+            conn.execute("DELETE FROM irc_presence")
+        finally:
+            conn.close()
         self.attachments_dir.mkdir(parents=True, exist_ok=True)
         self.incoming_dir.mkdir(parents=True, exist_ok=True)
 
@@ -154,6 +162,7 @@ class BBSCore:
                 "admin_set_banner": self._admin_set_banner,
                 "admin_forums": self._admin_forums,
                 "admin_create_forum": self._admin_create_forum,
+                "admin_edit_forum": self._admin_edit_forum,
                 "admin_rename_forum": self._admin_rename_forum,
                 "admin_move_forum": self._admin_move_forum,
                 "admin_delete_forum": self._admin_delete_forum,
@@ -162,6 +171,7 @@ class BBSCore:
                 "admin_edit_post": self._admin_edit_post,
                 "admin_move_post": self._admin_move_post,
                 "admin_update_user": self._admin_update_user,
+                "admin_notify_update": self._admin_notify_update,
                 "admin_delete_user": self._admin_delete_user,
                 "admin_delete_topic": self._admin_delete_topic,
                 "admin_delete_post": self._admin_delete_post,
@@ -227,6 +237,10 @@ class BBSCore:
                        (SELECT COUNT(*) FROM topics) AS topics,
                        (SELECT COUNT(*) FROM posts) AS posts,
                        (SELECT COUNT(*) FROM attachments) AS files,
+                       (SELECT COUNT(*)
+                          FROM irc_presence p
+                          JOIN users u ON u.username = p.username
+                         WHERE u.active = 1) AS irc_users,
                        (SELECT COUNT(*) FROM private_messages
                          WHERE recipient = ? AND read_at IS NULL
                            AND recipient_deleted = 0) AS unread_messages
@@ -471,6 +485,14 @@ class BBSCore:
             raise BBSException("invalid IRC message cursor")
         if after_id < 0:
             raise BBSException("invalid IRC message cursor")
+        existing_presence = conn.execute(
+            "SELECT channel FROM irc_presence WHERE username = ?",
+            (username,),
+        ).fetchone()
+        presence_changed = (
+            existing_presence is None
+            or existing_presence["channel"] != channel
+        )
         conn.execute(
             """
             INSERT INTO irc_presence(username, channel, last_seen_at)
@@ -480,10 +502,6 @@ class BBSCore:
                 last_seen_at = CURRENT_TIMESTAMP
             """,
             (username, channel),
-        )
-        conn.execute(
-            "DELETE FROM irc_presence "
-            "WHERE last_seen_at < datetime('now', '-1 day')"
         )
         history_length = int(settings["irc_history_length"])
         if after_id:
@@ -525,10 +543,9 @@ class BBSCore:
             for row in conn.execute(
                 """
                 SELECT u.username, u.display_name, u.role
-                  FROM irc_presence p
+                 FROM irc_presence p
                   JOIN users u ON u.username = p.username
                  WHERE p.channel = ? AND u.active = 1
-                   AND p.last_seen_at >= datetime('now', '-5 seconds')
               ORDER BY CASE u.role
                            WHEN 'admin' THEN 0
                            WHEN 'moderator' THEN 1
@@ -547,7 +564,6 @@ class BBSCore:
                        (SELECT COUNT(*) FROM irc_presence p
                          JOIN users u ON u.username = p.username
                         WHERE p.channel = c.name AND u.active = 1
-                          AND p.last_seen_at >= datetime('now', '-5 seconds')
                        ) AS members
                   FROM irc_channels c
               ORDER BY CASE c.name
@@ -576,6 +592,7 @@ class BBSCore:
                 "show_members": bool(settings["irc_show_members"]),
                 "mention_bell": bool(settings["irc_mention_bell"]),
             },
+            "_event_changed": presence_changed,
         }
 
     def _irc_join(
@@ -622,7 +639,6 @@ class BBSCore:
             """
             SELECT 1 FROM irc_presence
              WHERE username = ? AND channel = ?
-               AND last_seen_at >= datetime('now', '-5 seconds')
             """,
             (username, channel),
         ).fetchone()
@@ -640,10 +656,9 @@ class BBSCore:
             """
             INSERT OR IGNORE INTO irc_history(username, message_id)
             SELECT p.username, ?
-              FROM irc_presence p
+             FROM irc_presence p
               JOIN users u ON u.username = p.username
              WHERE p.channel = ? AND u.active = 1
-               AND p.last_seen_at >= datetime('now', '-5 seconds')
             """,
             (message_id, channel),
         )
@@ -730,8 +745,12 @@ class BBSCore:
     def _irc_leave(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
     ) -> dict[str, bool]:
-        conn.execute("DELETE FROM irc_presence WHERE username = ?", (username,))
-        return {"left": True}
+        changed = bool(
+            conn.execute(
+                "DELETE FROM irc_presence WHERE username = ?", (username,)
+            ).rowcount
+        )
+        return {"left": True, "_event_changed": changed}
 
     def _attachments(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
@@ -844,7 +863,11 @@ class BBSCore:
                 "UPDATE private_messages SET read_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (message_id,),
             )
-        return dict(row)
+        result = dict(row)
+        result["_event_changed"] = (
+            row["recipient"] == username and row["read_at"] is None
+        )
+        return result
 
     def _send_message(self, conn: sqlite3.Connection, username: str, args: dict[str, Any]) -> dict[str, int]:
         self.rates.check(username, "private message", 40, 3600)
@@ -911,6 +934,14 @@ class BBSCore:
         ).fetchone()
         if not row or not row["active"] or row["role"] != "admin":
             raise BBSException("administrator access required")
+
+    def _admin_notify_update(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, bool]:
+        """Publish changes completed by the privileged OS-account helper."""
+
+        self._require_admin(conn, username)
+        return {"notified": True}
 
     def _admin_set_banner(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
@@ -1041,6 +1072,39 @@ class BBSCore:
         if not cur.rowcount:
             raise BBSException("forum not found")
         return {"forum_id": forum_id, "name": name}
+
+    def _admin_edit_forum(
+        self, conn: sqlite3.Connection, username: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._require_admin(conn, username)
+        try:
+            forum_id = int(args.get("forum_id"))
+        except (TypeError, ValueError):
+            raise BBSException("invalid forum")
+        name = clean_text(
+            args.get("name"), name="forum name", minimum=1, maximum=60
+        )
+        description = clean_text(
+            args.get("description"),
+            name="forum description",
+            minimum=1,
+            maximum=200,
+        )
+        cur = conn.execute(
+            """
+            UPDATE forums
+               SET name = ?, description = ?
+             WHERE id = ?
+            """,
+            (name, description, forum_id),
+        )
+        if not cur.rowcount:
+            raise BBSException("forum not found")
+        return {
+            "forum_id": forum_id,
+            "name": name,
+            "description": description,
+        }
 
     def _admin_move_forum(
         self, conn: sqlite3.Connection, username: str, args: dict[str, Any]

@@ -4,13 +4,13 @@ CataclysmBBS is an old-school, SSH-first bulletin board for Raspberry Pi and oth
 Linux systems. Every member authenticates as a real operating-system user, runs
 `bb`, and gets a responsive neon-green terminal interface.
 
-> Status: version 1.5.0 is deployed and tested on Raspberry Pi OS based on
+> Status: version 1.6.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
 ## What it looks like
 
-The mock data below is intentionally playful; the screens reflect the real
-responsive TUI, neon theme, selection states, and letter-driven navigation.
+These screens show the real responsive TUI, neon theme, selection states, and
+letter-driven navigation with a full-throttle wasteland board in action.
 Click either image for the full-size version.
 
 ### Overview and recent signals
@@ -28,6 +28,8 @@ It includes:
 - a member directory with roles and posting activity;
 - private, BBS-native IRC-style chat with channels, a nick list, commands,
   per-user settings, and seen-only history;
+- a live Overview IRC-participant counter and BBS-wide server-pushed screen
+  updates, with small resource-scoped events instead of polling;
 - image, video, and general-file attachments up to an administrator-set limit;
 - terminal-assisted local uploads, SFTP-staged full server paths and wildcards,
   multi-file upload/download selection, and aggregate progress indicators;
@@ -59,7 +61,9 @@ Inside the board:
 
 - `↑/↓` or `j/k` selects an item.
 - On Overview, the selection moves continuously through Channel Matrix and
-  Latest Signals; `Enter` opens the highlighted forum or recent topic.
+  Latest Signals; `Enter` opens the highlighted forum or recent topic. Two
+  visual spacer rows separate the sections, but arrow navigation skips them
+  and always lands on real content.
 - The persistent footer uses classic first-letter navigation:
   `[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [Q]uit`.
   Only administrators see `[A]dmin`.
@@ -127,12 +131,20 @@ iTerm2 accepts the image formats supported by macOS; Sixel preview requires
 `/usr/bin/img2sixel` on the Pi. Unsupported formats and files over 8 MiB retain
 the normal download path without sending graphics escape sequences.
 
-Only administrators see `[A]dmin`. Press `a` to add, rename, reorder, or delete
-top-level forum categories; add, rename, move, or delete topics; add, edit,
-move, or delete posts; change the board's large banner name; or manage users.
+Only administrators see `[A]dmin`. Press `a` to add, edit, reorder, or delete
+top-level forum categories, including their Overview descriptions; add, rename,
+move, or delete topics; add, edit, move, or delete posts; change the board's
+large banner name with `[I]dentity`; or manage users. `[B]ack` consistently
+returns to the previous screen.
 Opening posts cannot be moved or deleted separately—move or delete their topic
 instead. Category and content deletion requires typed confirmation, and the
 final forum cannot be deleted.
+
+Connected TUI sessions receive a compact authenticated update stream. Forum,
+topic, post, mail, file, user, banner, and IRC-presence changes identify only
+the affected resources; each client reloads its visible affected screen and
+coalesces bursts into one redraw. Idle clients issue no periodic screen or
+counter requests, which keeps slow SSH links responsive.
 
 New-user creation includes a multiline SSH-public-key paste box. BBS deletion
 blocks future board access, deletes private messages involving the account, and
@@ -200,11 +212,11 @@ sudo journalctl -u cataclysmbbs.service | grep '"user":"alice"'
 sudo bb-admin health
 ```
 
-Large file-transfer chunks and routine IRC heartbeat polls are omitted at
-normal log level. Transfer begin/finish and IRC enter, list, manual refresh,
-join, send, settings, and leave actions remain attributable to the OS user.
-Chat bodies are not logged. Unexpected exceptions include a server-side
-traceback in the journal.
+Large file-transfer chunks and server-sent event-stream keepalives do not create
+normal request-log noise. Event subscription, transfer begin/finish, and IRC
+enter, list, manual refresh, join, send, settings, and leave actions remain
+attributable to the OS user. Chat bodies are not logged. Unexpected exceptions
+include a server-side traceback in the journal.
 
 ## Files and services
 
