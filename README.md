@@ -7,6 +7,20 @@ Linux systems. Every member authenticates as a real operating-system user, runs
 > Status: version 1.5.0 is deployed and tested on Raspberry Pi OS based on
 > Debian 13 (ARM64), with Python 3.13.
 
+## What it looks like
+
+The mock data below is intentionally playful; the screens reflect the real
+responsive TUI, neon theme, selection states, and letter-driven navigation.
+Click either image for the full-size version.
+
+### Overview and recent signals
+
+[![CataclysmBBS neon Overview screen with post-apocalyptic sample forums](docs/images/cataclysmbbs-overview.svg)](docs/images/cataclysmbbs-overview.svg)
+
+### Forum conversation
+
+[![CataclysmBBS neon topic screen with a road-warrior repair conversation](docs/images/cataclysmbbs-topic.svg)](docs/images/cataclysmbbs-topic.svg)
+
 It includes:
 
 - five seeded forums, topics, threaded replies, search, and unread counts;

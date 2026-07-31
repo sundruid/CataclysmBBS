@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="title description">
+  <title id="title">CataclysmBBS overview TUI mockup</title>
+  <desc id="description">A neon-green SSH bulletin board overview with playful post-apocalyptic road-warrior forums and recent topics.</desc>
+  <defs>
+    <filter id="soft-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .mono { font-family: Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .green { fill: #75c57e; }
+      .cyan { fill: #73d9df; }
+      .dim { fill: #5fa968; }
+      .ink { fill: #14231b; }
+      .line { stroke: #75c57e; stroke-width: 2; fill: none; }
+      .thin { stroke: #5fa968; stroke-width: 1.5; fill: none; }
+      .body { font-size: 20px; font-weight: 600; }
+      .small { font-size: 18px; font-weight: 600; }
+      .label { font-size: 19px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#111821"/>
+  <rect x="18" y="18" width="1564" height="1564" rx="5" fill="#1d2632" stroke="#75c57e" stroke-width="2"/>
+  <rect x="36" y="8" width="350" height="24" fill="#1d2632"/>
+  <text x="45" y="27" class="mono green label">CataclysmBBS // DEMO NODE</text>
+
+  <g class="mono green" font-size="26" font-weight="700" filter="url(#soft-glow)">
+    <text x="46" y="74" xml:space="preserve">   _____       _             _                    ____________  _____</text>
+    <text x="46" y="106" xml:space="preserve">  /  __ \     | |           | |                   | ___ \ ___ \/  ___|</text>
+    <text x="46" y="138" xml:space="preserve">  | /  \/ __ _| |_ __ _  ___| |_   _ ___ _ __ ___ | |_/ / |_/ /\ `--.</text>
+    <text x="46" y="170" xml:space="preserve">  | |    / _` | __/ _` |/ __| | | | / __| '_ ` _ \| ___ \ ___ \ `--. \</text>
+    <text x="46" y="202" xml:space="preserve">  | \__/\ (_| | || (_| | (__| | |_| \__ \ | | | | | |_/ / |_/ //\__/ /</text>
+    <text x="46" y="234" xml:space="preserve">   \____/\__,_|\__\__,_|\___|_|\__, |___/_| |_| |_\____/\____/ \____/</text>
+    <text x="46" y="266" xml:space="preserve">                                __/ |</text>
+    <text x="46" y="298" xml:space="preserve">                               |___/</text>
+  </g>
+
+  <g>
+    <rect x="1260" y="78" width="274" height="86" rx="7" class="line"/>
+    <rect x="1301" y="66" width="192" height="24" fill="#1d2632"/>
+    <text x="1314" y="85" class="mono cyan label">SYSTEM CLOCK</text>
+    <text x="1284" y="130" class="mono green body">2089-08-17  19:42:07</text>
+  </g>
+
+  <rect x="20" y="326" width="1560" height="32" fill="#75c57e"/>
+  <text x="42" y="349" class="mono ink label">NODE 01  @roadghost [ADMIN]  :: 12 USERS  19 TOPICS  47 POSTS  6 FILES  3 MAIL</text>
+
+  <text x="42" y="398" class="mono cyan label">CHANNEL MATRIX</text>
+  <g class="mono body">
+    <text x="44" y="434" class="green">  ◆  Convoy Control</text>
+    <text x="388" y="434" class="dim">Routes, meetups, fuel stops, and who is bringing snacks.</text>
+    <text x="1175" y="434" class="green">  5 TOPICS</text>
+    <text x="1320" y="434" class="green"> 12 POSTS</text>
+    <text x="1535" y="434" text-anchor="end" class="green">ALL READ</text>
+
+    <text x="44" y="470" class="green">  ⌁  Wrench &amp; Wire</text>
+    <text x="388" y="470" class="dim">Engines, radios, solar rigs, and questionable repairs.</text>
+    <text x="1175" y="470" class="green">  4 TOPICS</text>
+    <text x="1320" y="470" class="green"> 14 POSTS</text>
+    <text x="1535" y="470" text-anchor="end" class="green">2 NEW</text>
+
+    <rect x="28" y="480" width="1544" height="34" fill="#75c57e"/>
+    <text x="44" y="504" class="ink">▶ ¤  Bartertown Bazaar</text>
+    <text x="388" y="504" class="ink">Trade bearings, odd boots, canned peaches, and tall tales.</text>
+    <text x="1175" y="504" class="ink">  3 TOPICS</text>
+    <text x="1320" y="504" class="ink">  9 POSTS</text>
+    <text x="1535" y="504" text-anchor="end" class="ink">1 NEW</text>
+
+    <text x="44" y="542" class="green">  ✦  Roadkill Recipes</text>
+    <text x="388" y="542" class="dim">Campfire cooking, mystery tins, and aggressively spicy beans.</text>
+    <text x="1175" y="542" class="green">  2 TOPICS</text>
+    <text x="1320" y="542" class="green">  5 POSTS</text>
+    <text x="1535" y="542" text-anchor="end" class="green">ALL READ</text>
+
+    <text x="44" y="578" class="green">  ☾  Afterburner Lounge</text>
+    <text x="388" y="578" class="dim">Music, jokes, gossip, and late-night radio static.</text>
+    <text x="1175" y="578" class="green">  5 TOPICS</text>
+    <text x="1320" y="578" class="green">  7 POSTS</text>
+    <text x="1535" y="578" text-anchor="end" class="green">ALL READ</text>
+  </g>
+
+  <line x1="30" y1="616" x2="1570" y2="616" class="thin"/>
+  <rect x="52" y="603" width="232" height="24" fill="#1d2632"/>
+  <text x="64" y="622" class="mono cyan label">LATEST SIGNALS</text>
+
+  <g class="mono body">
+    <text x="52" y="660" class="green">› Convoy to Dry Lake leaves at sundown — bring water and spare belts!  // @dustwitch  [Convoy Control]</text>
+    <text x="52" y="696" class="green">› FOUND: one left boot, size 11, lightly scorched  // @axle  [Bartertown Bazaar]</text>
+    <text x="52" y="732" class="green">› Guzzoline potluck Friday — absolutely no mystery cans  // @scarab  [Roadkill Recipes]</text>
+    <text x="52" y="768" class="green">› Who keeps painting the water tower chrome?  // @roadghost  [Afterburner Lounge]</text>
+    <text x="52" y="804" class="green">› Karaoke in the Thunderdome: power ballads only  // @radiomoth  [Afterburner Lounge]</text>
+    <text x="52" y="840" class="green">› Solar charger now only screams on Tuesdays  // @dustwitch  [Wrench &amp; Wire]</text>
+  </g>
+
+  <text x="42" y="1514" class="mono green small">[↑↓] Move through channels + signals  [Enter] Open  [N]ew topic</text>
+  <rect x="28" y="1530" width="1544" height="34" fill="#75c57e"/>
+  <text x="44" y="1554" class="mono ink label">[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [A]dmin [Q]uit</text>
+</svg>
