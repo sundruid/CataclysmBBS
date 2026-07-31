@@ -102,11 +102,22 @@ responsive. SQLite uses WAL mode and a busy timeout for concurrent terminal
 sessions.
 
 An IRC line is written once to its channel, then linked only into the rolling
-histories of users with fresh presence in that channel. Each personal history
-is capped at 500 logical lines. Leaving removes presence immediately; a short
-heartbeat expiry handles interrupted clients. Re-entry loads only that user's
-previously seen lines, so chat sent while the user was absent is not presented
-as offline history.
+histories of users present in that channel. Each personal history is capped at
+500 logical lines. Leaving removes presence immediately. Every TUI holds one
+authenticated event stream; server-sent keepalives detect interrupted sessions
+and remove their IRC presence, while a service restart clears presence before
+accepting new streams. Re-entry loads only that user's previously seen lines,
+so chat sent while the user was absent is not presented as offline history.
+
+## Live update stream
+
+Each connected TUI opens one peer-authenticated, newline-delimited event stream
+over the existing Unix socket. Mutations publish a version plus affected
+resource names—not full page content. The broker coalesces rapid changes; the
+client reloads only an affected resource when that resource is visible and
+preserves the selected record by stable ID. Overview, forums, topics, search,
+directory, mail, transfers, IRC, Admin Forums, Admin Users, and live Board
+Status use the same mechanism. Idle clients make no periodic state requests.
 
 ## Logging
 
@@ -114,8 +125,9 @@ Each non-chunk request emits a JSON audit event to the system journal containing
 a request ID, authenticated username, operation, safe object identifiers,
 outcome, duration, and error. Unexpected failures include a traceback.
 Message/post/chat bodies, media bytes, authentication material, and upload
-tokens are excluded. Routine chat heartbeat polling is suppressed; explicit
-enter/list/refresh plus join/send/settings/leave operations remain auditable.
+tokens are excluded. Event subscription is audited once; server-sent
+keepalives create no request-log noise. Explicit enter/list/refresh plus
+join/send/settings/leave operations remain auditable.
 
 ## Availability controls
 

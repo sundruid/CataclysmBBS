@@ -159,6 +159,10 @@ class CoreTests(unittest.TestCase):
     def test_irc_history_only_keeps_lines_seen_while_present(self) -> None:
         alice_state = self.core.handle(self.alice, "irc_state")
         bob_state = self.core.handle(self.bob, "irc_state")
+        self.assertEqual(
+            self.core.handle(self.alice, "home")["stats"]["irc_users"],
+            2,
+        )
         self.assertEqual(alice_state["settings"]["history_length"], 500)
         self.assertEqual(alice_state["channel"], "lobby")
         self.assertEqual(
@@ -176,6 +180,10 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(bob_seen["messages"][0]["body"], "First line wrapped by sender")
 
         self.core.handle(self.bob, "irc_leave")
+        self.assertEqual(
+            self.core.handle(self.alice, "home")["stats"]["irc_users"],
+            1,
+        )
         self.core.handle(self.alice, "irc_state")
         missed = self.core.handle(
             self.alice,
@@ -399,6 +407,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(initial), 5)
         with self.assertRaisesRegex(BBSException, "administrator"):
             self.core.handle(self.bob, "admin_forums")
+        with self.assertRaisesRegex(BBSException, "administrator"):
+            self.core.handle(self.bob, "admin_notify_update")
+        self.assertEqual(
+            self.core.handle(self.alice, "admin_notify_update"),
+            {"notified": True},
+        )
 
         created_forum = self.core.handle(
             self.alice,
@@ -415,13 +429,31 @@ class CoreTests(unittest.TestCase):
             "admin_rename_forum",
             {"forum_id": forum_id, "name": "Radio Shack"},
         )
+        edited = self.core.handle(
+            self.alice,
+            "admin_edit_forum",
+            {
+                "forum_id": forum_id,
+                "name": "Radio Wasteland",
+                "description": "Convoy chatter and solar-powered signals.",
+            },
+        )
+        self.assertEqual(edited["name"], "Radio Wasteland")
+        self.assertEqual(
+            edited["description"],
+            "Convoy chatter and solar-powered signals.",
+        )
         self.core.handle(
             self.alice,
             "admin_move_forum",
             {"forum_id": forum_id, "direction": "up"},
         )
         forums = self.core.handle(self.alice, "admin_forums")["forums"]
-        self.assertEqual(forums[-2]["name"], "Radio Shack")
+        self.assertEqual(forums[-2]["name"], "Radio Wasteland")
+        self.assertEqual(
+            forums[-2]["description"],
+            "Convoy chatter and solar-powered signals.",
+        )
 
         source_topic = self.create_topic()
         self.core.handle(
@@ -490,7 +522,7 @@ class CoreTests(unittest.TestCase):
             "admin_delete_forum",
             {"forum_id": forum_id},
         )
-        self.assertEqual(deleted["name"], "Radio Shack")
+        self.assertEqual(deleted["name"], "Radio Wasteland")
         self.assertEqual(deleted["topics"], 2)
         with self.assertRaisesRegex(BBSException, "topic not found"):
             self.core.handle(

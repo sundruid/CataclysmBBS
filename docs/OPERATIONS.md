@@ -138,8 +138,14 @@ alerts. The default auto-load is 500 logical lines. Long terminal rows wrap
 visually without changing that logical line count.
 
 History contains only lines the user was present to see. `irc_leave` removes
-presence on a normal exit, and heartbeat expiry covers closed SSH sessions.
-No offline IRC inbox or unread counter is maintained.
+presence on a normal exit. The BBS-wide event stream sends a low-frequency
+server keepalive that detects a closed SSH session and removes its presence
+without client polling. No offline IRC inbox or unread counter is maintained.
+
+The Overview and live Admin Board Status show the current IRC participant
+count. Forum, topic, post, mail, file, user, banner, and IRC changes publish
+small resource-scoped notifications. Connected clients automatically reload
+only an affected visible screen and coalesce bursts for low-bandwidth links.
 
 ## Health and logs
 
@@ -162,9 +168,10 @@ If a member sees a socket permission error immediately after enrollment, they
 must exit the old SSH session and reconnect. The client diagnoses this stale
 group-session case explicitly.
 
-Routine IRC heartbeat requests are intentionally absent from normal journal
-output. Explicit enter/list/refresh actions and join/send/settings/leave
-operations are logged with user and safe context; message bodies are excluded.
+Event subscription is logged once. Server-sent stream keepalives create no
+request-log entries. Explicit enter/list/refresh actions and
+join/send/settings/leave operations are logged with user and safe context;
+message bodies are excluded.
 
 ## Backup
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="title description">
   <title id="title">CataclysmBBS overview TUI mockup</title>
-  <desc id="description">A neon-green SSH bulletin board overview with playful post-apocalyptic road-warrior forums and recent topics.</desc>
+  <desc id="description">A neon-green SSH bulletin board overview with post-apocalyptic road-warrior forums and recent topics.</desc>
   <defs>
     <filter id="soft-glow" x="-20%" y="-20%" width="140%" height="140%">
       <feGaussianBlur stdDeviation="2.2" result="blur"/>
@@ -47,7 +47,7 @@
   </g>
 
   <rect x="20" y="326" width="1560" height="32" fill="#75c57e"/>
-  <text x="42" y="349" class="mono ink label">NODE 01  @roadghost [ADMIN]  :: 12 USERS  19 TOPICS  47 POSTS  6 FILES  3 MAIL</text>
+  <text x="42" y="349" class="mono ink label">NODE 01  @roadghost [ADMIN]  :: 12 USERS  4 IRC  19 TOPICS  47 POSTS  6 FILES  3 MAIL</text>
 
   <text x="42" y="398" class="mono cyan label">CHANNEL MATRIX</text>
   <g class="mono body">
@@ -83,17 +83,17 @@
     <text x="1535" y="578" text-anchor="end" class="green">ALL READ</text>
   </g>
 
-  <line x1="30" y1="616" x2="1570" y2="616" class="thin"/>
-  <rect x="52" y="603" width="232" height="24" fill="#1d2632"/>
-  <text x="64" y="622" class="mono cyan label">LATEST SIGNALS</text>
+  <line x1="30" y1="686" x2="1570" y2="686" class="thin"/>
+  <rect x="52" y="673" width="232" height="24" fill="#1d2632"/>
+  <text x="64" y="692" class="mono cyan label">LATEST SIGNALS</text>
 
   <g class="mono body">
-    <text x="52" y="660" class="green">› Convoy to Dry Lake leaves at sundown — bring water and spare belts!  // @dustwitch  [Convoy Control]</text>
-    <text x="52" y="696" class="green">› FOUND: one left boot, size 11, lightly scorched  // @axle  [Bartertown Bazaar]</text>
-    <text x="52" y="732" class="green">› Guzzoline potluck Friday — absolutely no mystery cans  // @scarab  [Roadkill Recipes]</text>
-    <text x="52" y="768" class="green">› Who keeps painting the water tower chrome?  // @roadghost  [Afterburner Lounge]</text>
-    <text x="52" y="804" class="green">› Karaoke in the Thunderdome: power ballads only  // @radiomoth  [Afterburner Lounge]</text>
-    <text x="52" y="840" class="green">› Solar charger now only screams on Tuesdays  // @dustwitch  [Wrench &amp; Wire]</text>
+    <text x="52" y="730" class="green">› Convoy to Dry Lake leaves at sundown — bring water and spare belts!  // @dustwitch  [Convoy Control]</text>
+    <text x="52" y="766" class="green">› FOUND: one left boot, size 11, lightly scorched  // @axle  [Bartertown Bazaar]</text>
+    <text x="52" y="802" class="green">› Guzzoline potluck Friday — absolutely no mystery cans  // @scarab  [Roadkill Recipes]</text>
+    <text x="52" y="838" class="green">› Who keeps painting the water tower chrome?  // @roadghost  [Afterburner Lounge]</text>
+    <text x="52" y="874" class="green">› Karaoke in the Thunderdome: power ballads only  // @radiomoth  [Afterburner Lounge]</text>
+    <text x="52" y="910" class="green">› Solar charger now only screams on Tuesdays  // @dustwitch  [Wrench &amp; Wire]</text>
   </g>
 
   <text x="42" y="1514" class="mono green small">[↑↓] Move through channels + signals  [Enter] Open  [N]ew topic</text>

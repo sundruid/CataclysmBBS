@@ -8,6 +8,7 @@ import mimetypes
 import os
 import pwd
 import socket
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +20,9 @@ class ClientError(Exception):
 class BBSClient:
     def __init__(self, socket_path: str = "/run/neonbbs/neonbbs.sock"):
         self.socket_path = socket_path
+        self._event_socket: socket.socket | None = None
+        self._event_lock = threading.Lock()
+        self._event_closing = False
 
     def call(self, op: str, **args: Any) -> Any:
         try:
@@ -39,6 +43,103 @@ class BBSClient:
         if not payload.get("ok"):
             raise ClientError(payload.get("error", "request failed"))
         return payload.get("data")
+
+    def stream_events(
+        self,
+        callback: Callable[[dict[str, Any]], None],
+    ) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stream = None
+        try:
+            sock.settimeout(30)
+            sock.connect(self.socket_path)
+            request = json.dumps(
+                {"op": "events_subscribe", "args": {}},
+                separators=(",", ":"),
+            ).encode() + b"\n"
+            sock.sendall(request)
+            stream = sock.makefile("rb")
+            raw = stream.readline()
+            if not raw:
+                raise ClientError("service closed the event stream")
+            try:
+                response = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ClientError(
+                    "invalid event-stream response from CataclysmBBS service"
+                ) from exc
+            if not response.get("ok"):
+                raise ClientError(
+                    response.get("error", "event subscription failed")
+                )
+            sock.settimeout(None)
+            with self._event_lock:
+                if self._event_closing:
+                    return
+                self._event_socket = sock
+            callback(
+                {
+                    "event": "ready",
+                    "version": response.get("data", {}).get("version", 0),
+                }
+            )
+            while True:
+                raw = stream.readline()
+                if not raw:
+                    with self._event_lock:
+                        if self._event_closing:
+                            return
+                    raise ClientError("CataclysmBBS event stream disconnected")
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise ClientError(
+                        "invalid CataclysmBBS event notification"
+                    ) from exc
+                if event.get("event") == "keepalive":
+                    continue
+                callback(event)
+                if event.get("event") == "shutdown":
+                    return
+        except (OSError, TimeoutError) as exc:
+            with self._event_lock:
+                if self._event_closing:
+                    return
+            if isinstance(exc, PermissionError):
+                raise ClientError(socket_permission_message()) from exc
+            raise ClientError(
+                f"cannot subscribe to CataclysmBBS updates: {exc}"
+            ) from exc
+        finally:
+            with self._event_lock:
+                if self._event_socket is sock:
+                    self._event_socket = None
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def prepare_event_stream(self) -> None:
+        with self._event_lock:
+            self._event_closing = False
+
+    def close_event_stream(self) -> None:
+        with self._event_lock:
+            sock = self._event_socket
+            self._event_socket = None
+            self._event_closing = True
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        sock.close()
 
     @staticmethod
     def _readline(sock: socket.socket) -> bytes:

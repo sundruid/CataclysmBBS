@@ -9,6 +9,7 @@ import datetime as dt
 import fnmatch
 import glob
 import os
+import queue
 import re
 import select
 import shutil
@@ -18,6 +19,7 @@ import tarfile
 import tempfile
 import termios
 import textwrap
+import threading
 import time
 from functools import lru_cache, wraps
 from pathlib import Path
@@ -25,6 +27,9 @@ from typing import Any
 
 from . import __version__
 from .client import BBSClient, ClientError
+
+
+EVENT_WAKE_KEY = "\x00"
 
 
 THEMES: dict[str, dict[str, Any]] = {
@@ -313,33 +318,50 @@ def home_list_windows(
     """Allocate scrollable home rows across channels and recent signals."""
 
     available_rows = max(0, available_rows)
+    # When both sections are visible, reserve two clean spacer rows plus the
+    # Latest Signals heading. These are presentation rows, never selections.
+    transition_rows = 3
     if recent_count <= 0:
         forum_capacity = min(forum_count, available_rows)
         recent_capacity = 0
     elif forum_count <= 0:
         forum_capacity = 0
         recent_capacity = min(recent_count, max(0, available_rows - 1))
-    elif available_rows < 3:
+    elif available_rows < transition_rows + 2:
         if selected < forum_count:
             forum_capacity = min(forum_count, available_rows)
             recent_capacity = 0
         else:
             forum_capacity = 0
-            recent_capacity = min(recent_count, available_rows)
-    elif forum_count + recent_count + 1 <= available_rows:
+            recent_capacity = min(
+                recent_count, max(0, available_rows - 1)
+            )
+    elif (
+        forum_count + recent_count + transition_rows
+        <= available_rows
+    ):
         forum_capacity = forum_count
         recent_capacity = recent_count
     elif selected < forum_count:
-        forum_capacity = min(forum_count, max(1, available_rows - 2))
+        forum_capacity = min(
+            forum_count,
+            max(1, available_rows - transition_rows - 1),
+        )
         recent_capacity = min(
             recent_count,
-            max(1, available_rows - forum_capacity - 1),
+            max(
+                1,
+                available_rows - forum_capacity - transition_rows,
+            ),
         )
     else:
         forum_capacity = min(forum_count, max(1, available_rows // 3))
         recent_capacity = min(
             recent_count,
-            max(1, available_rows - forum_capacity - 1),
+            max(
+                1,
+                available_rows - forum_capacity - transition_rows,
+            ),
         )
 
     forum_selected = min(max(0, selected), max(0, forum_count - 1))
@@ -629,7 +651,8 @@ def build_home_snapshot(
         3,
         clipped(
             f"NODE 01  USER @{profile['username']} [{profile['role'].upper()}]   "
-            f"{stats['users']} USERS / {stats['topics']} TOPICS / {stats['posts']} POSTS",
+            f"{stats['users']} USERS / {stats.get('irc_users', 0)} IRC / "
+            f"{stats['topics']} TOPICS / {stats['posts']} POSTS",
             width - 6,
         ),
     )
@@ -669,7 +692,9 @@ def build_home_snapshot(
             clipped(f" {marker}{left}" + " " * gap + right, width - 4),
         )
         y += 1
-    if recent and y < height - 3:
+    if recent_capacity > 0 and y < height - 3:
+        if forum_capacity > 0:
+            y += 2
         put(y, 2, "├" + "─" * (width - 4) + "┤")
         recent_range = (
             f"  {recent_start + 1}-{recent_start + recent_capacity}/{len(recent)}"
@@ -732,7 +757,10 @@ class App:
         self.irc_input = ""
         self.irc_input_mode = False
         self.irc_scroll = 0
-        self.irc_last_poll = 0.0
+        self.server_events: queue.SimpleQueue[dict[str, Any]] = (
+            queue.SimpleQueue()
+        )
+        self.event_thread: threading.Thread | None = None
         self.uploads_dir = Path.home() / "bbs-files" / "uploads"
         self.downloads_dir = Path.home() / "bbs-files" / "downloads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -751,17 +779,25 @@ class App:
         except curses.error:
             pass
         self.refresh_home()
-        while self.running:
-            if self.view == "irc":
-                self.refresh_irc()
-            self.apply_theme()
-            self.draw()
-            self.screen.timeout(500 if self.view == "irc" else -1)
-            try:
-                key = self.screen.get_wch()
-            except curses.error:
-                continue
-            self.handle_key(key)
+        self.start_event_stream()
+        try:
+            while self.running:
+                self.process_server_events()
+                self.apply_theme()
+                self.draw()
+                self.screen.timeout(-1)
+                try:
+                    key = self.screen.get_wch()
+                except curses.error:
+                    continue
+                self.handle_key(key)
+        finally:
+            if self.irc_data:
+                try:
+                    self.client.call("irc_leave")
+                except ClientError:
+                    pass
+            self.stop_event_stream()
 
     def apply_theme(self) -> None:
         theme = THEMES.get(self.theme, THEMES["neon"])
@@ -868,6 +904,223 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
+    def start_event_stream(self) -> None:
+        if self.event_thread and self.event_thread.is_alive():
+            return
+        self.client.prepare_event_stream()
+
+        def listen() -> None:
+            try:
+                self.client.stream_events(self.queue_server_event)
+            except ClientError as exc:
+                self.queue_server_event(
+                    {"event": "error", "error": str(exc)}
+                )
+
+        self.event_thread = threading.Thread(
+            target=listen,
+            name="cataclysmbbs-events",
+            daemon=True,
+        )
+        self.event_thread.start()
+
+    def stop_event_stream(self) -> None:
+        self.client.close_event_stream()
+        if self.event_thread and self.event_thread.is_alive():
+            self.event_thread.join(timeout=2)
+        self.event_thread = None
+
+    def queue_server_event(self, event: dict[str, Any]) -> None:
+        self.server_events.put(event)
+        try:
+            curses.ungetch(ord(EVENT_WAKE_KEY))
+        except curses.error:
+            pass
+
+    def process_server_events(self) -> None:
+        resources: set[str] = set()
+        stream_error = ""
+        while True:
+            try:
+                event = self.server_events.get_nowait()
+            except queue.Empty:
+                break
+            if event.get("event") == "error":
+                stream_error = str(
+                    event.get("error", "update stream failed")
+                )
+            elif event.get("event") == "shutdown":
+                stream_error = "CataclysmBBS service update stream stopped"
+            elif event.get("event") == "ready":
+                # Close the small race between the initial Home request and
+                # the event-stream subscription becoming active.
+                resources.add("home")
+            elif event.get("event") == "update":
+                resources.update(
+                    str(resource)
+                    for resource in event.get("resources", [])
+                )
+        if stream_error:
+            self.set_message(stream_error, True)
+        if not resources:
+            return
+        if "all" in resources:
+            resources = {
+                "home",
+                "forum",
+                "topic",
+                "search",
+                "directory",
+                "mail",
+                "files",
+                "irc",
+                "admin_forums",
+                "admin_users",
+            }
+        self.refresh_visible_resources(resources)
+
+    @staticmethod
+    def selected_record_id(
+        records: list[dict[str, Any]],
+        selected: int,
+        key: str = "id",
+    ) -> Any:
+        if not records or not 0 <= selected < len(records):
+            return None
+        return records[selected].get(key)
+
+    @staticmethod
+    def selection_for_id(
+        records: list[dict[str, Any]],
+        selected_id: Any,
+        key: str = "id",
+    ) -> int:
+        if selected_id is None:
+            return 0
+        return next(
+            (
+                index
+                for index, record in enumerate(records)
+                if record.get(key) == selected_id
+            ),
+            0,
+        )
+
+    def refresh_visible_resources(self, resources: set[str]) -> None:
+        if "home" in resources:
+            self.refresh_home()
+        try:
+            if self.view == "home":
+                return
+            if self.view == "forum" and "forum" in resources:
+                selected_id = self.selected_record_id(
+                    self.data.get("topics", []), self.selected
+                )
+                forum_id = int(self.data["forum"]["id"])
+                self.data = self.client.call(
+                    "forum", forum_id=forum_id
+                )
+                self.selected = self.selection_for_id(
+                    self.data.get("topics", []), selected_id
+                )
+            elif self.view == "topic" and "topic" in resources:
+                selected_id = self.selected_record_id(
+                    self.data.get("posts", []), self.selected
+                )
+                topic_id = int(self.data["topic"]["id"])
+                self.data = self.client.call(
+                    "topic", topic_id=topic_id
+                )
+                self.selected = self.selection_for_id(
+                    self.data.get("posts", []), selected_id
+                )
+            elif self.view == "search" and "search" in resources:
+                selected_id = self.selected_record_id(
+                    self.data.get("results", []), self.selected
+                )
+                self.data = self.client.call(
+                    "search", query=self.data.get("query", "")
+                )
+                self.selected = self.selection_for_id(
+                    self.data.get("results", []), selected_id
+                )
+            elif (
+                self.view == "directory"
+                and "directory" in resources
+            ):
+                selected_id = self.selected_record_id(
+                    self.data.get("users", []),
+                    self.selected,
+                    "username",
+                )
+                self.data = self.client.call("directory")
+                self.selected = self.selection_for_id(
+                    self.data.get("users", []),
+                    selected_id,
+                    "username",
+                )
+            elif self.view == "messages" and "mail" in resources:
+                selected_id = self.selected_record_id(
+                    self.data.get("messages", []), self.selected
+                )
+                box = self.data.get(
+                    "box", getattr(self, "mailbox", "inbox")
+                )
+                self.data = self.client.call("messages", box=box)
+                self.selected = self.selection_for_id(
+                    self.data.get("messages", []), selected_id
+                )
+            elif self.view == "message" and "mail" in resources:
+                self.data = self.client.call(
+                    "message", message_id=int(self.data["id"])
+                )
+            elif self.view == "files" and "files" in resources:
+                selected_id = self.selected_record_id(
+                    self.data.get("attachments", []), self.selected
+                )
+                self.data = self.client.call("attachments")
+                self.selected = self.selection_for_id(
+                    self.data.get("attachments", []), selected_id
+                )
+            elif (
+                self.view == "admin_forums"
+                and "admin_forums" in resources
+            ):
+                selected_id = self.selected_record_id(
+                    self.data.get("forums", []), self.selected
+                )
+                self.data = self.client.call("admin_forums")
+                self.selected = self.selection_for_id(
+                    self.data.get("forums", []), selected_id
+                )
+            elif (
+                self.view == "admin_users"
+                and "admin_users" in resources
+            ):
+                selected_id = self.selected_record_id(
+                    self.data.get("users", []),
+                    self.selected,
+                    "username",
+                )
+                self.data = self.client.call(
+                    "directory", include_inactive=True
+                )
+                self.selected = self.selection_for_id(
+                    self.data.get("users", []),
+                    selected_id,
+                    "username",
+                )
+            elif self.view == "irc" and "irc" in resources:
+                self.refresh_irc(force=True)
+        except (ClientError, KeyError, TypeError, ValueError) as exc:
+            self.refresh_home()
+            self.view = "home"
+            self.selected = 0
+            self.set_message(
+                f"CURRENT VIEW CHANGED OR WAS REMOVED: {exc}",
+                True,
+            )
+
     def draw(self) -> None:
         if self.force_full_redraw:
             self.screen.clear()
@@ -900,6 +1153,7 @@ class App:
             "admin_topic": self.draw_admin_topic,
             "admin_post": self.draw_admin_post,
             "admin_users": self.draw_admin_users,
+            "admin_status": self.draw_admin_status,
         }.get(self.view, self.draw_home)()
         self.screen.refresh()
 
@@ -935,7 +1189,9 @@ class App:
         stats = self.home.get("stats", {})
         banner = (
             f" NODE 01  @{profile.get('username', '?')} [{profile.get('role', 'member').upper()}] "
-            f" :: {stats.get('users', 0)} USERS  {stats.get('topics', 0)} TOPICS  "
+            f" :: {stats.get('users', 0)} USERS  "
+            f"{stats.get('irc_users', 0)} IRC  "
+            f"{stats.get('topics', 0)} TOPICS  "
             f"{stats.get('posts', 0)} POSTS  {stats.get('files', 0)} FILES  "
             f"{stats.get('unread_messages', 0)} MAIL "
         )
@@ -991,7 +1247,9 @@ class App:
             row_y = cursor + index - forum_start
             self.add(row_y, 2, row.ljust(row_width), attr, row_width)
         cursor += forum_capacity
-        if recent and cursor < height - 3:
+        if recent_capacity > 0 and cursor < height - 3:
+            if forum_capacity > 0:
+                cursor += 2
             self.hline(cursor, 2, width - 4, "─", self.primary)
             self.add(cursor, 4, " LATEST SIGNALS ", self.accent)
             if recent_capacity < len(recent):
@@ -1323,8 +1581,8 @@ class App:
             self.add(y, 3, "No topic or post is selected in the current context.", self.primary)
             y += 2
         options = [
-            ("[F]orum categories", "Add, rename, reorder, or delete top-level forums"),
-            ("[B]anner identity", "Change the large board name and ASCII art"),
+            ("[F]orum categories", "Add, edit, reorder, or delete top-level forums"),
+            ("[I]dentity banner", "Change the large board name and ASCII art"),
             ("[U]ser management", "Add, modify, suspend, or delete members"),
             ("[V]iew board status", "Current users, topics, posts, files, and mail"),
         ]
@@ -1349,7 +1607,10 @@ class App:
             footer += "  [T]opics"
         if context_view == "topic":
             footer += "  [P]osts"
-        self.status(footer + "  [B]anner  [U]sers  [V]iew  [O]verview")
+        self.status(
+            footer
+            + "  [I]dentity  [U]sers  [V]iew  [O]verview  [B]ack"
+        )
 
     def draw_admin_forums(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -1362,6 +1623,21 @@ class App:
             "TOP-LEVEL ORDER // DELETING A FORUM ALSO DELETES ITS TOPICS AND POSTS",
             self.accent,
         )
+        selected_forum = (
+            forums[self.selected]
+            if forums and self.selected < len(forums)
+            else None
+        )
+        if selected_forum:
+            self.add(
+                3,
+                3,
+                clipped(
+                    f"DESCRIPTION: {selected_forum['description']}",
+                    width - 6,
+                ),
+                self.neutral,
+            )
         visible = max(1, height - 8)
         start = max(0, min(self.selected - visible // 2, len(forums) - visible))
         for row, forum in enumerate(forums[start : start + visible]):
@@ -1382,7 +1658,7 @@ class App:
                 width - 4,
             )
         self.status(
-            "[↑↓] Select  [N]ew  [R]ename  [M]ove  [D]elete  [B]ack"
+            "[↑↓] Select  [N]ew  [E]dit  [M]ove  [D]elete  [B]ack"
         )
 
     def draw_admin_topic(self) -> None:
@@ -1491,6 +1767,42 @@ class App:
                 )
             self.add(5 + row, 2, line.ljust(width - 4), attr, width - 4)
         self.status("[↑↓] Select  [N]ew user  [E]dit  [D]elete  [B]ack")
+
+    def draw_admin_status(self) -> None:
+        height, width = self.screen.getmaxyx()
+        self.border("ADMIN // LIVE BOARD STATUS")
+        stats = self.home.get("stats", {})
+        self.add(
+            2,
+            3,
+            "EVENT-DRIVEN COUNTERS // UPDATES ARRIVE WITHOUT POLLING",
+            self.accent,
+        )
+        rows = [
+            ("ACTIVE USERS", stats.get("users", 0)),
+            ("IRC PARTICIPANTS", stats.get("irc_users", 0)),
+            ("TOPICS", stats.get("topics", 0)),
+            ("POSTS", stats.get("posts", 0)),
+            ("ATTACHMENTS", stats.get("files", 0)),
+            ("YOUR UNREAD MAIL", stats.get("unread_messages", 0)),
+        ]
+        row_step = 2 if height >= 20 else 1
+        for index, (label, value) in enumerate(rows):
+            y = 4 + index * row_step
+            self.add(y, 5, f"{label:20}", self.accent)
+            self.add(y, 28, str(value), self.bright)
+        log_y = 4 + len(rows) * row_step + 1
+        if log_y < height - 3:
+            self.add(
+                log_y,
+                5,
+                clipped(
+                    "SERVICE LOG: journalctl -u cataclysmbbs.service",
+                    width - 10,
+                ),
+                self.neutral,
+            )
+        self.status("[B]ack to Admin  [O]verview")
 
     def draw_irc(self) -> None:
         height, width = self.screen.getmaxyx()
@@ -1627,19 +1939,15 @@ class App:
             [after_id] + [int(item.get("id", 0)) for item in incoming]
         )
         self.irc_data = state
-        self.irc_last_poll = time.monotonic()
 
     def refresh_irc(
         self, force: bool = False, audit_action: str | None = None
     ) -> None:
         if self.view != "irc":
             return
-        if not force and time.monotonic() - self.irc_last_poll < 0.75:
-            return
         try:
             self._load_irc_state(initial=False, audit_action=audit_action)
         except ClientError as exc:
-            self.irc_last_poll = time.monotonic()
             self.set_message(f"IRC REFRESH FAILED: {exc}", True)
 
     def return_from_irc(self) -> None:
@@ -1910,6 +2218,9 @@ class App:
         self.status("[B]ack")
 
     def handle_key(self, key: Any) -> None:
+        if key == EVENT_WAKE_KEY or key == 0:
+            self.process_server_events()
+            return
         self.clear_message()
         height, width = self.screen.getmaxyx()
         if key == curses.KEY_RESIZE:
@@ -1936,6 +2247,9 @@ class App:
             return
         if self.view == "admin_users":
             self.handle_admin_users_key(key)
+            return
+        if self.view == "admin_status":
+            self.handle_admin_status_key(key)
             return
         if self.view == "files":
             self.handle_transfer_key(key)
@@ -3421,6 +3735,7 @@ class App:
             "admin_topic",
             "admin_post",
             "admin_users",
+            "admin_status",
         }:
             self.admin_return = (self.view, self.data, self.selected)
         self.view = "admin"
@@ -3442,7 +3757,7 @@ class App:
         pressed = key.lower()
         if pressed == "f":
             self.open_admin_forums()
-        elif pressed == "b":
+        elif pressed == "i":
             self.admin_set_banner()
         elif pressed == "t":
             if self._admin_selected_topic() is None:
@@ -3469,6 +3784,8 @@ class App:
             self.admin_return = None
         elif pressed == "m":
             self.open_messages("inbox")
+        elif pressed == "b":
+            self.return_from_admin()
 
     def handle_admin_forums_key(self, key: Any) -> None:
         if key in (curses.KEY_DOWN, "j", "J"):
@@ -3482,8 +3799,8 @@ class App:
         pressed = key.lower()
         if pressed == "n":
             self.admin_add_forum()
-        elif pressed == "r":
-            self.admin_rename_forum()
+        elif pressed == "e":
+            self.admin_edit_forum()
         elif pressed == "m":
             self.admin_move_forum()
         elif pressed == "d":
@@ -3567,6 +3884,21 @@ class App:
             self.view = "help"
         elif pressed == "i":
             self.open_irc()
+
+    def handle_admin_status_key(self, key: Any) -> None:
+        if not isinstance(key, str):
+            return
+        pressed = key.lower()
+        if pressed == "b":
+            self.view = "admin"
+            self.data = {}
+            self.selected = 0
+        elif pressed == "o":
+            self.refresh_home()
+            self.view = "home"
+            self.data = self.home
+            self.selected = 0
+            self.admin_return = None
 
     def open_admin_users(self) -> None:
         try:
@@ -3656,28 +3988,39 @@ class App:
         except ClientError as exc:
             self.set_message(str(exc), True)
 
-    def admin_rename_forum(self) -> None:
+    def admin_edit_forum(self) -> None:
         forum = self._selected_admin_forum()
         if forum is None:
             self.set_message("NO FORUM SELECTED", True)
             return
         name = self.prompt_line(
-            "RENAME FORUM",
-            f"NEW NAME FOR #{forum['id']}:",
+            "EDIT FORUM",
+            f"NAME FOR #{forum['id']}:",
             60,
             initial=forum["name"],
         )
         if not name:
             return
+        description = self.prompt_line(
+            "EDIT FORUM",
+            "OVERVIEW DESCRIPTION:",
+            200,
+            initial=forum["description"],
+        )
+        if not description:
+            return
         try:
-            self.client.call(
-                "admin_rename_forum",
+            result = self.client.call(
+                "admin_edit_forum",
                 forum_id=forum["id"],
                 name=name,
+                description=description,
             )
             self.open_admin_forums(int(forum["id"]))
             self.refresh_home()
-            self.set_message(f"RENAMED FORUM #{forum['id']} TO {name}")
+            self.set_message(
+                f"UPDATED FORUM #{forum['id']}: {result['name']}"
+            )
         except ClientError as exc:
             self.set_message(str(exc), True)
 
@@ -3743,18 +4086,9 @@ class App:
 
     def admin_board_status(self) -> None:
         self.refresh_home()
-        stats = self.home.get("stats", {})
-        self.choose_from(
-            "BOARD STATUS",
-            [
-                f"Active users: {stats.get('users', 0)}",
-                f"Topics: {stats.get('topics', 0)}",
-                f"Posts: {stats.get('posts', 0)}",
-                f"Attachments: {stats.get('files', 0)}",
-                f"Your unread mail: {stats.get('unread_messages', 0)}",
-                "Service audit log: journalctl -u cataclysmbbs.service",
-            ],
-        )
+        self.view = "admin_status"
+        self.data = {}
+        self.selected = 0
 
     def _admin_context_forum_id(self) -> int | None:
         if not self.admin_return:
@@ -4126,6 +4460,7 @@ class App:
             if shell_choice == 0:
                 arguments.append("--restricted")
             self._run_admin_command(arguments)
+            self.client.call("admin_notify_update")
             self.open_admin_users()
             self.refresh_home()
             self.set_message(f"CREATED USER @{username}")
