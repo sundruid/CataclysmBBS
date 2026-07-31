@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="title description">
+  <title id="title">CataclysmBBS forum topic TUI mockup</title>
+  <desc id="description">A neon terminal topic screen where road-warrior members trade friendly advice about cooling an improvised interceptor.</desc>
+  <defs>
+    <filter id="soft-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .mono { font-family: Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .green { fill: #75c57e; }
+      .cyan { fill: #73d9df; }
+      .dim { fill: #93a89a; }
+      .ink { fill: #14231b; }
+      .line { stroke: #5fa968; stroke-width: 1.5; fill: none; }
+      .body { font-size: 21px; font-weight: 600; }
+      .small { font-size: 18px; font-weight: 600; }
+      .label { font-size: 19px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#111821"/>
+  <rect x="18" y="18" width="1564" height="1564" rx="5" fill="#1d2632" stroke="#75c57e" stroke-width="2"/>
+  <rect x="36" y="8" width="720" height="24" fill="#1d2632"/>
+  <text x="45" y="27" class="mono green label">⌁ WRENCH &amp; WIRE // INTERCEPTOR COOLING WITHOUT CHROME</text>
+
+  <text x="46" y="72" class="mono cyan label">TOPIC #88  //  4 POSTS  //  STARTED BY @dustwitch  //  LAST SIGNAL 19:37</text>
+  <line x1="30" y1="94" x2="1570" y2="94" class="line"/>
+
+  <g>
+    <rect x="42" y="120" width="1516" height="174" rx="6" class="line"/>
+    <rect x="60" y="108" width="414" height="24" fill="#1d2632"/>
+    <text x="72" y="127" class="mono cyan label">POST #88  @dustwitch  18:04</text>
+    <text x="72" y="171" class="mono green body">My V8 cooling rig works until the dunes get steep, then the temp gauge starts</text>
+    <text x="72" y="205" class="mono green body">telling ghost stories. I have copper pipe, two computer fans, and optimism.</text>
+    <text x="72" y="239" class="mono green body">Any field-tested fixes before tomorrow's convoy?</text>
+    <text x="72" y="273" class="mono dim small">[IMAGE] cooling-rig.jpg   1.8 MB   SHA-256 verified</text>
+  </g>
+
+  <g>
+    <rect x="42" y="322" width="1516" height="142" rx="6" class="line"/>
+    <rect x="60" y="310" width="382" height="24" fill="#1d2632"/>
+    <text x="72" y="329" class="mono cyan label">POST #89  @axle  18:19</text>
+    <text x="72" y="373" class="mono green body">Mount the fans as pullers, not pushers. Also move the tea kettle away from</text>
+    <text x="72" y="407" class="mono green body">the radiator. I know it feels efficient. It is not.</text>
+    <text x="72" y="443" class="mono dim small">↳ replying to @dustwitch</text>
+  </g>
+
+  <g>
+    <rect x="42" y="492" width="1516" height="142" rx="6" class="line"/>
+    <rect x="60" y="480" width="414" height="24" fill="#1d2632"/>
+    <text x="72" y="499" class="mono cyan label">POST #90  @radiomoth  18:43</text>
+    <text x="72" y="543" class="mono green body">I can bring a proper relay and a fuse. Last time we wired fans straight to</text>
+    <text x="72" y="577" class="mono green body">the battery, the radio transmitted only screaming for twenty minutes.</text>
+    <text x="72" y="613" class="mono dim small">↳ replying to @dustwitch</text>
+  </g>
+
+  <g>
+    <rect x="36" y="656" width="1528" height="150" rx="6" fill="#75c57e"/>
+    <text x="58" y="686" class="mono ink label">▶ POST #91  @scarab  19:37  [SELECTED]</text>
+    <text x="58" y="730" class="mono ink body">Trade you a clean thermostat for two cans of peaches. Three cans and I will</text>
+    <text x="58" y="764" class="mono ink body">even pretend the chrome skull hood ornament improves airflow.</text>
+    <text x="58" y="796" class="mono ink small">↳ replying to @axle   •   Deal pending ceremonial handshake</text>
+  </g>
+
+  <text x="42" y="1480" class="mono green small">[↑↓] Select post  [R]eply  [F]ile  [V]iew image  [D]ownload  [B]ack</text>
+  <rect x="28" y="1530" width="1544" height="34" fill="#75c57e"/>
+  <text x="44" y="1554" class="mono ink label">[O]verview [I]RC [M]ail [U]sers [X]fers [S]earch [T]heme [H]elp [A]dmin [Q]uit</text>
+</svg>
