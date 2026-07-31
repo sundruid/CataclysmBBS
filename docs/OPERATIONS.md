@@ -146,6 +146,9 @@ The Overview and live Admin Board Status show the current IRC participant
 count. Forum, topic, post, mail, file, user, banner, and IRC changes publish
 small resource-scoped notifications. Connected clients automatically reload
 only an affected visible screen and coalesce bursts for low-bandwidth links.
+The event stream wakes the TUI through an OS pipe, so changes appear without a
+keypress. The footer's far-right version label identifies the running client
+when reporting a display or refresh problem.
 
 ## Health and logs
 

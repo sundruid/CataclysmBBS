@@ -118,6 +118,9 @@ client reloads only an affected resource when that resource is visible and
 preserves the selected record by stable ID. Overview, forums, topics, search,
 directory, mail, transfers, IRC, Admin Forums, Admin Users, and live Board
 Status use the same mechanism. Idle clients make no periodic state requests.
+The event reader writes one byte to a nonblocking OS pipe. The main curses loop
+uses `select()` on terminal input and that pipe, so a server event wakes and
+repaints the TUI immediately without cross-thread curses calls or timer polling.
 
 ## Logging
 
